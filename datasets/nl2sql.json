@@ -1,0 +1,8 @@
+{"name": "Natural language to SQL", "kind": "sql", "description": "Execution accuracy against reference queries.", "config": {},
+ "cases": [
+  {"input": "Show the top 10 products by revenue for the previous quarter.", "expected": {"sql": "SELECT p.name, SUM(oi.quantity * oi.unit_price * (1 - oi.discount)) FROM orders o JOIN order_items oi ON oi.order_id = o.order_id JOIN products p ON p.product_id = oi.product_id WHERE o.status = 'completed' AND o.order_date >= date_trunc('quarter', CURRENT_DATE) - INTERVAL '3 months' AND o.order_date < date_trunc('quarter', CURRENT_DATE) GROUP BY 1 ORDER BY 2 DESC LIMIT 10"}},
+  {"input": "How many customers are in each region?", "expected": {"sql": "SELECT region, COUNT(*) FROM customers GROUP BY region"}},
+  {"input": "How many cancelled orders are there by channel?", "expected": {"sql": "SELECT channel, COUNT(*) FROM orders WHERE status = 'cancelled' GROUP BY channel"}},
+  {"input": "What is total revenue by product category?", "expected": {"sql": "SELECT p.category, SUM(oi.quantity * oi.unit_price * (1 - oi.discount)) FROM orders o JOIN order_items oi ON oi.order_id = o.order_id JOIN products p ON p.product_id = oi.product_id WHERE o.status = 'completed' GROUP BY 1"}},
+  {"input": "How many products are in each category?", "expected": {"sql": "SELECT category, COUNT(*) FROM products GROUP BY category"}}
+ ]}

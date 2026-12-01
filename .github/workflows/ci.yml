@@ -1,0 +1,40 @@
+name: CI
+on: { push: { branches: [main] }, pull_request: {} }
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: ./scripts/bootstrap.sh && docker compose up -d --wait postgres redis
+      - run: pip install -r backend/requirements.lock -r backend/requirements-dev.txt
+      - run: ruff check .
+        working-directory: backend
+      - run: pytest --cov=app --cov-report=term
+        working-directory: backend
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: frontend/package-lock.json }
+      - run: npm ci && npm run build
+        working-directory: frontend
+  stack:
+    needs: [backend, frontend]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      # No model server in CI: the stack runs on the rule-based test engine, which the suites name explicitly.
+      - run: |
+          ./scripts/bootstrap.sh
+          echo "DEFAULT_CHAT_MODEL=test-engine" >> .env
+          echo "EMBEDDING_MODEL=test-embed" >> .env
+          docker compose up -d --build --wait --wait-timeout 300
+      - run: npm ci && npx playwright install --with-deps chrome && npm run e2e
+        working-directory: frontend
+      - if: failure()
+        run: docker compose logs --tail 200

@@ -1,0 +1,27 @@
+groups:
+  - name: eiaop
+    rules:
+      - alert: AgentFailureRate
+        expr: sum(rate(eiaop_agent_executions_total{status="failed"}[15m])) / clamp_min(sum(rate(eiaop_agent_executions_total[15m])), 0.0001) > 0.1
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: "More than 10% of agent executions are failing" }
+      - alert: ModelCircuitOpen
+        expr: max by (target) (eiaop_circuit_open) == 1
+        for: 1m
+        labels: { severity: warning }
+        annotations: { summary: "Circuit open for {{ $labels.target }}" }
+      - alert: QueueBacklog
+        expr: max(eiaop_queue_depth) > 100
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: "More than 100 jobs are waiting" }
+      - alert: ApiErrors
+        expr: sum(rate(eiaop_http_request_seconds_count{status=~"5.."}[5m])) > 0.1
+        for: 5m
+        labels: { severity: critical }
+        annotations: { summary: "The API is returning server errors" }
+      - alert: InjectionSpike
+        expr: sum(increase(eiaop_security_events_total[10m])) > 50
+        labels: { severity: warning }
+        annotations: { summary: "Unusual number of injection detections" }

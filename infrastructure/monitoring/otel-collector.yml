@@ -1,0 +1,4 @@
+receivers: { otlp: { protocols: { http: { endpoint: 0.0.0.0:4318 } } } }
+processors: { batch: {} }
+exporters: { debug: { verbosity: basic } }   # replace with your tracing backend
+service: { pipelines: { traces: { receivers: [otlp], processors: [batch], exporters: [debug] } } }

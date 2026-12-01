@@ -1,0 +1,85 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Graphite and silver carry the interface; azure marks action and selection only. */
+:root {
+  --canvas: #f4f4f6;
+  --panel: #ffffff;
+  --raised: #ffffff;
+  --sunken: #ededf0;
+  --ink: #1b1c1f;
+  --ink-2: #55575e;
+  --ink-3: #74767e;
+  --line: rgb(20 22 28 / 0.1);
+  --line-strong: rgb(20 22 28 / 0.18);
+  --hover: rgb(20 22 28 / 0.045);
+  --accent: #0b62d0;
+  --accent-ink: #ffffff;
+  --accent-soft: rgb(11 98 208 / 0.09);
+  --good: #17784f;
+  --good-soft: rgb(23 120 79 / 0.1);
+  --warn: #8f5a00;
+  --warn-soft: rgb(190 125 0 / 0.14);
+  --bad: #b9262b;
+  --bad-soft: rgb(185 38 43 / 0.09);
+  --s1: #1668d8; --s2: #e0731d; --s3: #1f9e7a; --s4: #8a5bd6; --s5: #c9437a;
+  --shadow: 0 1px 2px rgb(20 22 28 / 0.05);
+  --shadow-pop: 0 16px 48px rgb(20 22 28 / 0.18), 0 2px 8px rgb(20 22 28 / 0.08);
+}
+.dark {
+  --canvas: #131416;
+  --panel: #1c1d20;
+  --raised: #25262a;
+  --sunken: #101113;
+  --ink: #f2f2f4;
+  --ink-2: #b1b3ba;
+  --ink-3: #8d9098;
+  --line: rgb(255 255 255 / 0.09);
+  --line-strong: rgb(255 255 255 / 0.17);
+  --hover: rgb(255 255 255 / 0.055);
+  --accent: #5c9ff8;
+  --accent-ink: #0c1420;
+  --accent-soft: rgb(92 159 248 / 0.16);
+  --good: #4fc48f;
+  --good-soft: rgb(79 196 143 / 0.14);
+  --warn: #e2ad4d;
+  --warn-soft: rgb(226 173 77 / 0.14);
+  --bad: #f2787b;
+  --bad-soft: rgb(242 120 123 / 0.14);
+  --s1: #4a94f5; --s2: #d9772b; --s3: #2a9d7c; --s4: #9a75e6; --s5: #d65a8c;
+  --shadow: none;
+  --shadow-pop: 0 16px 48px rgb(0 0 0 / 0.55);
+}
+@theme inline {
+  --color-canvas: var(--canvas); --color-panel: var(--panel); --color-raised: var(--raised); --color-sunken: var(--sunken);
+  --color-ink: var(--ink); --color-ink-2: var(--ink-2); --color-ink-3: var(--ink-3);
+  --color-line: var(--line); --color-line-strong: var(--line-strong); --color-hover: var(--hover);
+  --color-accent: var(--accent); --color-accent-ink: var(--accent-ink); --color-accent-soft: var(--accent-soft);
+  --color-good: var(--good); --color-good-soft: var(--good-soft); --color-warn: var(--warn); --color-warn-soft: var(--warn-soft);
+  --color-bad: var(--bad); --color-bad-soft: var(--bad-soft);
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", Inter, Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Code", "JetBrains Mono", Menlo, Consolas, monospace;
+}
+@layer base {
+  html { color-scheme: light; }
+  html.dark { color-scheme: dark; }
+  body { background: var(--canvas); color: var(--ink); font-family: var(--font-sans); font-size: 13.5px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
+  h1, h2, h3 { letter-spacing: -0.014em; text-wrap: balance; }
+  button { cursor: pointer; }
+  button:disabled { cursor: not-allowed; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+  ::selection { background: var(--accent-soft); }
+  * { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+  @media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; } }
+}
+@utility tnum { font-variant-numeric: tabular-nums; }
+@keyframes rise { from { opacity: 0; transform: translateY(4px); } }
+@keyframes pulse-dot { 50% { opacity: 0.35; } }
+@utility animate-rise { animation: rise 0.22s cubic-bezier(0.2, 0.7, 0.3, 1); }
+@utility animate-dot { animation: pulse-dot 1.4s ease-in-out infinite; }
+
+.react-flow { --xy-background-color: var(--canvas); --xy-edge-stroke: var(--line-strong); --xy-node-border-radius: 12px; }
+.react-flow__handle { width: 9px; height: 9px; background: var(--panel); border: 1.5px solid var(--ink-3); }
+.react-flow__controls-button { background: var(--panel); border-color: var(--line); fill: var(--ink-2); }
+.react-flow__attribution { display: none; }
+.recharts-cartesian-axis-tick-value { fill: var(--ink-3); font-size: 11px; }

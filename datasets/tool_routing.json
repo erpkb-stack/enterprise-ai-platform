@@ -1,0 +1,7 @@
+{"name": "Tool routing", "kind": "agent", "description": "Does the agent pick the right tool and finish?",
+ "config": {"thresholds": {"workflow_completion": 1.0, "tool_selection_accuracy": 0.99}},
+ "cases": [
+  {"input": "Retrieve the latest status of the Atlas project.", "expected": {"tools": ["projects__get_project_status"], "facts": ["at risk|at_risk|62"]}},
+  {"input": "List all projects that are off track.", "expected": {"tools": ["projects__list_projects"], "facts": ["Cedar"]}},
+  {"input": "What is the status of the Beacon project and who owns it?", "expected": {"tools": ["projects__get_project_status"], "facts": ["Idris Cole"]}}
+ ]}

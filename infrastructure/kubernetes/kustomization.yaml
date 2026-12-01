@@ -1,0 +1,7 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: eiaop
+resources: [namespace.yaml, config.yaml, migrate-job.yaml, api.yaml, worker.yaml, web.yaml, network-policy.yaml, ingress.yaml]
+images:
+  - { name: eiaop-backend, newName: registry.example.com/eiaop-backend, newTag: "1.0.0" }
+  - { name: eiaop-web, newName: registry.example.com/eiaop-web, newTag: "1.0.0" }

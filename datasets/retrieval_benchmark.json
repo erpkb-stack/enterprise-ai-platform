@@ -1,0 +1,20 @@
+{"name": "Retrieval benchmark", "kind": "retrieval", "description": "Which documents must be retrieved for each question.",
+ "config": {"thresholds": {"recall_at_k": 0.99}},
+ "cases": [
+  {"input": "Why was an append-only event log chosen for the ledger?", "expected": {"relevant_documents": ["atlas-decision-record.md"]}},
+  {"input": "Which service is in PCI scope?", "expected": {"relevant_documents": ["atlas-decision-record.md"]}},
+  {"input": "duplicate orders caused by retries", "expected": {"relevant_documents": ["atlas-decision-record.md"]}},
+  {"input": "what happens to access that managers do not confirm", "expected": {"relevant_documents": ["security-handbook.md"]}},
+  {"input": "vendor account expiry", "expected": {"relevant_documents": ["security-handbook.md"]}},
+  {"input": "how are laptops protected", "expected": {"relevant_documents": ["security-handbook.md"]}},
+  {"input": "how long do we keep support conversations", "expected": {"relevant_documents": ["data-retention-policy.html"]}},
+  {"input": "when are restores tested", "expected": {"relevant_documents": ["data-retention-policy.html"]}},
+  {"input": "warehouse monthly budget", "expected": {"relevant_documents": ["beacon-architecture.docx"]}},
+  {"input": "data freshness for tier 1 tables", "expected": {"relevant_documents": ["beacon-architecture.docx"]}},
+  {"input": "who may see contact detail columns", "expected": {"relevant_documents": ["beacon-architecture.docx"]}},
+  {"input": "why did the alert fire late during the checkout incident", "expected": {"relevant_documents": ["checkout-incident-postmortem.pdf"]}},
+  {"input": "what limits checkout-api capacity", "expected": {"relevant_documents": ["capacity-plan.xlsx"]}},
+  {"input": "latency objective for checkout-api", "expected": {"relevant_documents": ["service-catalog.json"]}},
+  {"input": "top support issue in August", "expected": {"relevant_documents": ["support-metrics.csv"]}},
+  {"input": "who owns payments-api and who is on call", "expected": {"relevant_documents": ["service-catalog.json"]}}
+ ]}

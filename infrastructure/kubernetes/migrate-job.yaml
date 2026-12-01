@@ -1,0 +1,17 @@
+apiVersion: batch/v1
+kind: Job
+metadata: { name: eiaop-migrate }
+spec:
+  backoffLimit: 3
+  ttlSecondsAfterFinished: 3600
+  template:
+    spec:
+      restartPolicy: Never
+      securityContext: { runAsNonRoot: true, runAsUser: 10001, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: migrate
+          image: eiaop-backend
+          command: [alembic, upgrade, head]
+          envFrom: [{ configMapRef: { name: eiaop-config } }, { secretRef: { name: eiaop-secrets } }]
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+          resources: { requests: { cpu: 100m, memory: 256Mi }, limits: { memory: 512Mi } }

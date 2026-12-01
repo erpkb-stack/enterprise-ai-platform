@@ -1,0 +1,6 @@
+month,tickets,median_first_response_minutes,csat_percent,top_issue
+2026-06,1820,38,91,Gateway pairing
+2026-07,1755,35,92,Gateway pairing
+2026-08,2110,52,87,Checkout timeouts
+2026-09,1690,33,93,Billing questions
+2026-10,1612,31,94,Billing questions

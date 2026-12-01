@@ -1,0 +1,5 @@
+# Optional: local Hugging Face inference + cross-encoder reranking.
+# Adds ~2 GB (torch). Not needed for the default local deployment.
+transformers>=4.46
+sentence-transformers>=3.3
+boto3>=1.35

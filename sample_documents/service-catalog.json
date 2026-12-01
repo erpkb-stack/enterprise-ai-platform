@@ -1,0 +1,34 @@
+[
+ {
+  "service": "checkout-api",
+  "owner": "Commerce Platform",
+  "tier": 1,
+  "slo": "99.95% availability, p95 latency below 300 ms",
+  "database": "orders-db",
+  "on_call": "commerce-oncall"
+ },
+ {
+  "service": "catalog-api",
+  "owner": "Discovery",
+  "tier": 2,
+  "slo": "99.9% availability, p95 latency below 150 ms",
+  "database": "catalog-db",
+  "on_call": "discovery-oncall"
+ },
+ {
+  "service": "payments-api",
+  "owner": "Payments",
+  "tier": 1,
+  "slo": "99.99% availability, p95 latency below 400 ms",
+  "database": "ledger-db",
+  "on_call": "payments-oncall"
+ },
+ {
+  "service": "identity-api",
+  "owner": "Identity",
+  "tier": 1,
+  "slo": "99.99% availability",
+  "database": "identity-db",
+  "on_call": "identity-oncall"
+ }
+]
