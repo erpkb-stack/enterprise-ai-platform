@@ -8,6 +8,9 @@
 | `JWT_SECRET`, `ENCRYPTION_KEY` | from a vault. Losing `ENCRYPTION_KEY` makes stored secrets and originals unreadable: back it up separately |
 | `DATABASE_URL` / `SYSTEM_DATABASE_URL` | two roles. The app role must not have `BYPASSRLS`; run `infrastructure/docker/initdb.sh` statements on your server |
 | `S3_*` | required with more than one API or worker replica; install `boto3` in the image (see `requirements-ml.txt`) |
+| `SMTP_*`, `MAIL_FROM` | your mail relay. `SMTP_TLS=none` is refused outside `EIAOP_ENV=local`. Without it, administrators pass links on by hand |
+| Two-step sign-in | Settings, General: require it at least for administrators |
+| Budgets | at least one organization budget. Enter model prices first: an unpriced call counts tokens but not dollars |
 | TLS | terminate at ingress; use `sslmode=require` for PostgreSQL and `rediss://` for Redis |
 | Volumes | encrypted storage class |
 
@@ -34,6 +37,16 @@ Run the migration job before rolling the API. Migrations must stay backward comp
 | Workflow failed mid-way | run panel | fix the cause, press **Resume from checkpoint** |
 | MCP server error | MCP servers | check token and URL, press Reconnect |
 | Audit chain broken | reported sequence number | treat as an incident: restrict database access, compare with backup |
+
+## Local mailbox
+`python scripts/dev_mailbox.py` prints whatever the platform emails, without delivering it. Set the `SMTP_*` values in its header in `.env`.
+
+## Demo sign-in
+
+Set `DEMO_PASSWORD` (and optionally `DEMO_ROLE`, default `Viewer`) and run the seed step (`docker compose run --rm migrate`). The sign-in page
+then shows **Use the demo account**, which fills in `demo@halden.example.com` and that password. The password is public by design: the account
+is read-only, cannot change its password, two-step verification or API keys, and gets no reset emails. The seed refuses a demo password equal to
+`SEED_ADMIN_PASSWORD`. Leave `DEMO_PASSWORD` blank to hide the button; an existing demo user is then left in place, so disable it under Users.
 
 ## Data retention
 Set per organization in Settings. A sweep runs hourly. The audit chain is never trimmed automatically.

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from datetime import UTC, datetime
 from typing import Any
@@ -29,6 +30,7 @@ from app.evaluations.stats import paired_compare, percentiles, summarize
 from app.observability.tracing import span
 from app.retrieval import metrics as rm
 from app.retrieval.service import retrieve
+from app.security import restricted
 from app.security.principal import Principal
 
 log = get_logger(__name__)
@@ -101,6 +103,47 @@ async def _case_retrieval(p: Principal, run: EvaluationRun, case: EvaluationCase
             "latency_ms": ms, "tokens": 0, "cost": None, "ttft": None, "error": None}
 
 
+def _cell(v: Any) -> Any:
+    if isinstance(v, bool) or v is None:
+        return v
+    if isinstance(v, int | float):
+        return float(v)
+    text = str(v).strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}([ T]00:00:00(\+00:00)?)?", text):
+        return text[:10]  # a month or quarter written as a date or as midnight on that date
+    return text.lower()
+
+
+def _covers(got: list[Any], want: list[Any]) -> bool:
+    """Every value the reference row asks for appears in the generated row (extra columns are allowed)."""
+    pool = [_cell(v) for v in got]
+    for w in map(_cell, want):
+        hit = next((i for i, g in enumerate(pool) if (g == w if not isinstance(w, float) or not isinstance(g, float)
+                                                       else abs(g - w) <= max(0.01, 1e-6 * abs(w)))), None)
+        if hit is None:
+            return False
+        pool.pop(hit)
+    return True
+
+
+def same_result(got: list[list[Any]], want: list[list[Any]]) -> bool:
+    """Execution accuracy: the same number of rows, each reference row matched by a different generated row.
+
+    Row order, column order, aliases and extra columns are not errors. Numbers match within rounding; text ignores case.
+    When a reference row has numbers, only its numbers are compared, so labels may be formatted differently."""
+    if len(got) != len(want):
+        return False
+    free = list(range(len(got)))
+    for row in want:
+        nums = [v for v in row if isinstance(v, int | float) and not isinstance(v, bool)]
+        key = nums or row
+        i = next((i for i in free if _covers(got[i], key)), None)
+        if i is None:
+            return False
+        free.remove(i)
+    return True
+
+
 async def _case_sql(p: Principal, run: EvaluationRun, case: EvaluationCase) -> dict[str, Any]:
     """Execution accuracy: the generated query must return the same values as the reference query."""
     from app.analytics import service as an
@@ -115,14 +158,7 @@ async def _case_sql(p: Principal, run: EvaluationRun, case: EvaluationCase) -> d
     src, adapter = await an.load_source(p, run.target.get("data_source"), case.input)
     want = (await adapter.execute(case.expected["sql"], 500, 15)).rows
 
-    def canon(rows: list[list[Any]] | None) -> list[Any] | None:
-        if rows is None:
-            return None
-        # Compare numeric content only, order-insensitively: aliases and extra label formatting are not errors.
-        return sorted(sorted(round(float(v), 2) for v in r if isinstance(v, int | float)) for r in rows)
-
-    a, b = canon(got), canon(want)
-    ok = a is not None and len(a) == len(b or []) and all(set(y) <= set(x) for x, y in zip(a, b or [], strict=True))
+    ok = err is None and same_result(got or [], want)
     d = await an.query_detail(p, q.id)
     return {"output": d["sql"] or err or "", "scores": {"answer_correctness": float(ok), "valid_sql": float(err is None)},
             "execution_id": None, "latency_ms": d["latency_ms"], "tokens": 0, "cost": None, "ttft": None, "error": err}
@@ -173,18 +209,22 @@ async def execute_run(p: Principal, run_id: str) -> EvaluationRun:
                                         latency_ms=r["latency_ms"], tokens=r["tokens"]))
             await bus.publish(f"eval:{run_id}", {"type": "case", "case_id": case.id, "passed": not fails})
 
-    async with span(f"evaluation {ds.name}", "evaluation", org, run_id=run_id, cases=len(cases)):
-        await asyncio.gather(*(one(c) for c in cases if c.id not in done))
-        async with tenant_session(org) as db:
-            results = (await db.scalars(select(EvaluationResult).where(EvaluationResult.run_id == run_id))).all()
-            run = await db.get(EvaluationRun, run_id)
-            run.summary = summarize_results(list(results))
-            run.status, run.finished_at = "completed", datetime.now(UTC)
+    with restricted.frame(("evaluation_runs", run_id), tainted=run.restricted):
+        async with span(f"evaluation {ds.name}", "evaluation", org, run_id=run_id, cases=len(cases)):
+            await restricted.carry(org, p.user_id)
+            await asyncio.gather(*(one(c) for c in cases if c.id not in done))
+            async with tenant_session(org) as db:
+                results = (await db.scalars(select(EvaluationResult).where(EvaluationResult.run_id == run_id))).all()
+                run = await db.get(EvaluationRun, run_id)
+                run.summary = summarize_results(list(results))
+                run.status, run.finished_at = "completed", datetime.now(UTC)
     if run.baseline_run_id:
         comp = await compare(p, run.baseline_run_id, run_id)
         async with tenant_session(org) as db:
             run = await db.get(EvaluationRun, run_id)
             run.comparison = comp
+            base = await db.get(EvaluationRun, run.baseline_run_id)
+            run.restricted = run.restricted or base.restricted  # the stored comparison quotes both
     await bus.publish(f"eval:{run_id}", {"type": "completed"})
     from app.core.webhooks import publish_event
 
@@ -233,6 +273,10 @@ async def compare(p: Principal, baseline_id: str, candidate_id: str) -> dict[str
             rows.append(paired_compare(m, [a for a, _ in pairs], [b for _, b in pairs]))
     primary = [r for r in rows if r["metric"] in ("answer_correctness", "faithfulness", "citation_correctness", "recall_at_k",
                                                   "ndcg_at_k", "tool_selection_accuracy", "workflow_completion")]
+    if restricted.hidden(base, p, "created_by") or restricted.hidden(cand, p, "created_by"):
+        said = None  # someone else's answers from restricted documents
+    else:
+        said = {k: r.output for k, r in by.items()}
     broke = [c for c in paired if by[(baseline_id, c)].passed and not by[(candidate_id, c)].passed]
     fixed = [c for c in paired if not by[(baseline_id, c)].passed and by[(candidate_id, c)].passed]
     if any(r["verdict"] == "regressed" for r in primary):
@@ -251,8 +295,9 @@ async def compare(p: Principal, baseline_id: str, candidate_id: str) -> dict[str
     return {"verdict": verdict, "answer": text, "metrics": rows, "paired_cases": len(paired),
             "baseline": {"id": base.id, "name": base.name, "target": base.target, "pass_rate": base.summary.get("pass_rate")},
             "candidate": {"id": cand.id, "name": cand.name, "target": cand.target, "pass_rate": cand.summary.get("pass_rate")},
-            "newly_failing": [{"case_id": c, "input": cases[c], "reasons": by[(candidate_id, c)].failure_reasons,
-                               "baseline_output": by[(baseline_id, c)].output, "candidate_output": by[(candidate_id, c)].output}
+            "newly_failing": [{"case_id": c, "input": cases[c], "reasons": by[(candidate_id, c)].failure_reasons if said else [],
+                               "baseline_output": said[(baseline_id, c)] if said else restricted.NOTICE,
+                               "candidate_output": said[(candidate_id, c)] if said else restricted.NOTICE}
                               for c in broke],
             "newly_passing": [{"case_id": c, "input": cases[c]} for c in fixed]}
 

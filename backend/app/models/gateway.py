@@ -20,8 +20,10 @@ import jsonschema
 from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert
 
+from app.budgets import service as budgets
 from app.core.config import get_settings
-from app.core.errors import AppError, NotFound, OperationTimeout, ProviderError, ProviderUnconfigured, RateLimited
+from app.core.context import agent_id_var, user_id_var
+from app.core.errors import AppError, Cancelled, NotFound, OperationTimeout, ProviderError, ProviderUnconfigured, RateLimited
 from app.core.logging import get_logger
 from app.core.plugins import registry
 from app.database.models import Model, ModelProvider, ModelRequest, UsageMetric
@@ -88,6 +90,16 @@ class CallContext:
     purpose: str = "chat"
     execution_id: str | None = None
     agent_key: str = ""
+
+    async def reserve(self, model: Model, tokens_in: int, max_out: int, ttl_s: float) -> budgets.Hold:
+        return await budgets.reserve(self.org_id, user_id_var.get(), agent_id_var.get(),
+                                     estimate_cost(model, tokens_in, max_out), tokens_in + max_out, ttl_s)
+
+
+def _request_tokens(req: ChatRequest, chars_per_token: int) -> int:
+    chars = sum(len(m.content) + sum(len(json.dumps(c.to_dict())) for c in m.tool_calls) for m in req.messages)
+    chars += sum(len(t.name) + len(t.description) + len(json.dumps(t.input_schema)) for t in req.tools)
+    return chars // chars_per_token + 16 * len(req.messages) + 1
 
 
 @dataclass
@@ -230,10 +242,19 @@ class ModelGateway:
             tok_in = tok_out = 0
             finish, ttft = "stop", None
             error: AppError | None = None
+            cancelled = False
             slot = self._local_slots if provider.kind in ("ollama", "transformers") else None
             queued = time.perf_counter()
             if slot:
                 await slot.acquire()
+            # Worst case at three characters per token: an over-estimate costs headroom for a moment, an under-estimate costs money.
+            # Reserved after the wait for a local slot, so a reservation never outlives its call.
+            try:
+                hold = await ctx.reserve(model, _request_tokens(req, 3), req.max_tokens, req.timeout_s)
+            except BaseException:
+                if slot:
+                    slot.release()
+                raise
             queue_ms = (time.perf_counter() - queued) * 1000
             start = time.perf_counter()
             try:
@@ -253,16 +274,28 @@ class ModelGateway:
                 error = OperationTimeout(f"{model.display_name} exceeded {req.timeout_s:.0f}s")
             except AppError as exc:
                 error = exc
+            except asyncio.CancelledError:
+                cancelled, error = True, Cancelled("The caller stopped waiting")
+            except BaseException:
+                await budgets.release(hold)
+                raise
             finally:
                 if slot:
                     slot.release()
             latency = (time.perf_counter() - start) * 1000
-            breaker.record(error is None or isinstance(error, ProviderUnconfigured))
+            estimated = False
+            if not tok_in and not tok_out and (text_parts or error is None or isinstance(error, OperationTimeout | Cancelled)):
+                # The provider did the work but never reported usage. Charge an estimate rather than nothing, and say so.
+                estimated, tok_in, tok_out = True, _request_tokens(req, 4), sum(map(len, text_parts)) // 4
+            breaker.record(error is None or isinstance(error, ProviderUnconfigured | Cancelled))
             metrics.BREAKER.labels(target=model.name).set(int(breaker.open))
             cost = estimate_cost(model, tok_in, tok_out)
             sp.set(latency_ms=round(latency), queue_ms=round(queue_ms), input_tokens=tok_in, output_tokens=tok_out, ttft_ms=ttft, cost_usd=cost, finish_reason=finish,
                    status="error" if error else "ok", tool_calls=[c.name for c in calls])
-            await self._account(ctx, model, provider, error, attempt, fallback_from, tok_in, tok_out, cost, latency, ttft)
+            await self._account(ctx, model, provider, error, attempt, fallback_from, tok_in, tok_out, cost, latency, ttft,
+                                hold, estimated)
+            if cancelled:
+                raise asyncio.CancelledError
             if error:
                 raise error
             return ChatResult("".join(text_parts), calls, model.name, model.id, provider.kind, tok_in, tok_out, cost, latency,
@@ -270,7 +303,7 @@ class ModelGateway:
 
     async def _account(self, ctx: CallContext, model: Model, provider: ModelProvider, error: AppError | None, attempt: int,
                        fallback_from: str | None, tok_in: int, tok_out: int, cost: float | None, latency: float,
-                       ttft: float | None) -> None:
+                       ttft: float | None, hold: budgets.Hold, estimated: bool = False) -> None:
         status = "error" if error else "ok"
         lab = {"provider": provider.kind, "model": model.name}
         metrics.MODEL_CALLS.labels(**lab, status=status).inc()
@@ -284,9 +317,13 @@ class ModelGateway:
         async with tenant_session(ctx.org_id) as db:
             db.add(ModelRequest(
                 organization_id=ctx.org_id, model_id=model.id, provider_kind=provider.kind, model_name=model.name,
-                purpose=ctx.purpose, execution_id=ctx.execution_id, trace_id=current_trace_id(), status=status,
+                purpose=ctx.purpose, execution_id=ctx.execution_id, user_id=user_id_var.get(), agent_id=agent_id_var.get(),
+                estimated=estimated, trace_id=current_trace_id(), status=status,
                 error_code=error.code if error else None, attempt=attempt, fallback_from=fallback_from, input_tokens=tok_in,
                 output_tokens=tok_out, cost_usd=cost, latency_ms=latency, ttft_ms=ttft))
+            await db.flush()
+            # Budget rows, then the usage counter: always this order, and as late as possible.
+            await budgets.settle(db, hold, cost, tok_in + tok_out)
             vals = {"requests": 1, "failures": int(error is not None), "input_tokens": tok_in, "output_tokens": tok_out,
                     "cost_usd": cost or 0.0, "unpriced_requests": int(cost is None)}
             stmt = insert(UsageMetric).values(organization_id=ctx.org_id, day=datetime.now(UTC).date(),
@@ -321,23 +358,29 @@ class ModelGateway:
         m, provider = await self._resolve(org_id, model)
         async with tenant_session(org_id) as db:
             client = await self.client(db, provider)
+        ctx = CallContext(org_id, "embed")
+        hold = await ctx.reserve(m, sum(len(t) for t in texts) // 3 + len(texts), 0, 600)
         async with span(f"embed {model}", "embedding", org_id, provider=provider.kind, count=len(texts)):
             start = time.perf_counter()
             out: list[list[float]] = []
-            for i in range(0, len(texts), 16):
-                batch = texts[i:i + 16]
-                for attempt in range(3):
-                    try:
-                        out += await client.embed(model, batch)
-                        break
-                    except AppError as exc:
-                        if attempt == 2 or not exc.retryable:
-                            raise
-                        metrics.RETRIES.labels(component="embedding").inc()
-                        await asyncio.sleep(0.5 * 2**attempt)
+            try:
+                for i in range(0, len(texts), 16):
+                    batch = texts[i:i + 16]
+                    for attempt in range(3):
+                        try:
+                            out += await client.embed(model, batch)
+                            break
+                        except AppError as exc:
+                            if attempt == 2 or not exc.retryable:
+                                raise
+                            metrics.RETRIES.labels(component="embedding").inc()
+                            await asyncio.sleep(0.5 * 2**attempt)
+            except BaseException:
+                await budgets.release(hold)
+                raise
             tokens = sum(len(t) for t in texts) // 4
-            await self._account(CallContext(org_id, "embed"), m, provider, None, 1, None, tokens, 0,
-                                estimate_cost(m, tokens, 0), (time.perf_counter() - start) * 1000, None)
+            await self._account(ctx, m, provider, None, 1, None, tokens, 0,
+                                estimate_cost(m, tokens, 0), (time.perf_counter() - start) * 1000, None, hold)
         bad = [len(v) for v in out if len(v) != get_settings().embedding_dim]
         if bad:
             raise ProviderError(f"Embedding dimension {bad[0]} does not match {get_settings().embedding_dim}", retryable=False)

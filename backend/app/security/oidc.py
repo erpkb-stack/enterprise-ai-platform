@@ -87,4 +87,4 @@ async def complete(code: str, state: str) -> dict[str, Any]:
                                          [viewer], subject)
         if not user.is_active:
             raise Unauthenticated("Account is disabled")
-        return await issue_session(db, user)
+        return await issue_session(db, user, level="sso")

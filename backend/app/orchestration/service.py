@@ -74,6 +74,8 @@ async def start(db: AsyncSession, p: Principal, workflow_id: str, inp: dict[str,
         found = await db.scalar(select(WorkflowExecution).where(WorkflowExecution.organization_id == p.org_id,
                                                                 WorkflowExecution.idempotency_key == idempotency_key))
         if found:
+            if found.user_id != p.user_id or found.workflow_id != wf.id:
+                raise Conflict("This idempotency key was used for a different request")
             return found
     d = await load_definition(db, wf.id)
     ensure_valid(d)

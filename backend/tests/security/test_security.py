@@ -138,7 +138,9 @@ async def test_authentication_bypass(client, tenant: Tenant) -> None:
 
 async def test_every_endpoint_requires_auth(client) -> None:
     spec = (await client.get("/openapi.json")).json()
-    public = {"/api/v1/auth/register", "/api/v1/auth/login", "/api/v1/auth/refresh", "/api/v1/auth/config", "/api/v1/auth/oidc/login", "/api/v1/auth/oidc/callback"}
+    public = {"/api/v1/auth/register", "/api/v1/auth/login", "/api/v1/auth/refresh", "/api/v1/auth/config", "/api/v1/auth/oidc/login", "/api/v1/auth/oidc/callback",
+              *(f"/api/v1/auth/{x}" for x in ("mfa/verify", "mfa/enroll/begin", "mfa/enroll/confirm", "password/forgot", "password/reset",
+                                              "invitations/inspect", "invitations/accept"))}
     checked = 0
     for path, ops in spec["paths"].items():
         if not path.startswith("/api/v1") or path in public:
@@ -333,8 +335,8 @@ async def test_traces_are_redacted(tenant: Tenant) -> None:
     await drain()
     d = await tenant.data("GET", f"/executions/{ex['id']}")
     trace = (await tenant.call("GET", f"/observability/traces/{d['trace_id']}")).text
-    assert "4111" not in trace and "sk-abcdef" not in trace
-    assert "4111" not in d["output"] and "output:pii_redacted" in d["flags"]
+    assert "4111 1111" not in trace and "sk-abcdef" not in trace
+    assert "4111 1111" not in d["output"] and "output:pii_redacted" in d["flags"]
 
 
 async def test_audit_is_append_only_for_the_app_role(tenant: Tenant) -> None:

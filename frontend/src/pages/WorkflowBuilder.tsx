@@ -123,6 +123,7 @@ function Builder() {
             <div className="space-y-4">
               <div className="flex flex-wrap items-center gap-2"><Status value={run.status} /><span className="tnum text-xs text-ink-3">{ms(run.latency_ms)}</span>{run.trace_id && <Link className="text-xs text-accent hover:underline" to={`/traces/${run.trace_id}`}>Trace</Link>}
                 {["queued", "running", "waiting_approval"].includes(run.status) && <Button size="sm" className="ml-auto" onClick={() => cancel.mutate()}>Cancel</Button>}{run.status === "failed" && <Button size="sm" className="ml-auto" onClick={() => resume.mutate()}>Resume from checkpoint</Button>}</div>
+              {run.withheld && <p className="mb-4 rounded-lg bg-accent-soft px-3 py-2 text-[13px] text-accent">This used a restricted document, so its contents are shown only to the person who ran it. Timing, cost and status are still here.</p>}
               <p className="text-ink-2">{run.input.question}</p>
               {run.error && <ErrorNote error={new Error(run.error)} />}
               {run.approvals.filter((a) => a.status === "pending").map((a) => <p key={a.id} className="rounded-lg bg-warn-soft px-3 py-2 text-warn">{a.title} <Link className="underline" to="/approvals">Review</Link></p>)}

@@ -5,7 +5,7 @@ import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-route
 import { Toaster } from "sonner";
 import { Empty, Loading } from "@/components/ui";
 import AppLayout from "@/layouts/AppLayout";
-import SignIn from "@/pages/SignIn";
+import SignIn, { AcceptInvite, ResetPassword } from "@/pages/SignIn";
 import { ApiError, ensureSession } from "@/services/api";
 import { useSession, useUi } from "@/stores/session";
 import "./index.css";
@@ -18,7 +18,7 @@ const routes: [string, any][] = [
   ["/knowledge", page(() => import("@/pages/Knowledge"))], ["/pipeline", page(() => import("@/pages/Pipeline"))], ["/memory", page(() => import("@/pages/Memory"))],
   ["/analytics", page(() => import("@/pages/Analytics"))], ["/models", page(() => import("@/pages/Models"))], ["/evaluation", page(() => import("@/pages/Evaluation"))],
   ["/observability", page(() => import("@/pages/Observability"))], ["/traces", page(() => import("@/pages/Traces"))], ["/traces/:id", page(() => import("@/pages/Traces"))],
-  ["/users", page(() => import("@/pages/Users"))], ["/settings", page(() => import("@/pages/Settings"))],
+  ["/budgets", page(() => import("@/pages/Budgets"))], ["/users", page(() => import("@/pages/Users"))], ["/settings", page(() => import("@/pages/Settings"))],
 ];
 const qc = new QueryClient({ defaultOptions: { queries: { retry: (n, e) => n < 1 && !(e instanceof ApiError && e.status < 500), staleTime: 5000, refetchOnWindowFocus: false } } });
 
@@ -39,6 +39,8 @@ createRoot(document.getElementById("root")!).render(
         <Suspense fallback={<Loading />}>
           <Routes>
             <Route path="/sign-in" element={<SignIn />} />
+            <Route path="/accept-invite" element={<AcceptInvite />} />
+            <Route path="/reset-password" element={<ResetPassword />} />
             <Route element={<Guard><AppLayout /></Guard>}>
               {routes.map(([p, C]) => <Route key={p} path={p} element={<Suspense fallback={<Loading />}><C /></Suspense>} />)}
               <Route path="*" element={<Empty>This page does not exist.</Empty>} />

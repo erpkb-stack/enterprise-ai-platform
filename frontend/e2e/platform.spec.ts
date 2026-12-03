@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 
@@ -29,6 +30,153 @@ test("registration creates an isolated workspace", async ({ page }) => {
   await expect(page.getByRole("heading", { name: `E2E ${tag}` })).toBeVisible();
   await page.goto("/agents");
   await expect(page.getByText("No agents here yet.")).toBeVisible(); // none of the demo tenant's agents
+});
+
+/** The code an authenticator app would show (RFC 6238). `step` picks a neighbouring 30-second window. */
+function totp(secret: string, step = 0) {
+  const bits = [...secret].map((c) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(c).toString(2).padStart(5, "0")).join("");
+  const key = Buffer.from(bits.match(/.{8}/g)!.map((b) => parseInt(b, 2)));
+  const at = Buffer.alloc(8);
+  at.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000) + step));
+  const h = crypto.createHmac("sha1", key).update(at).digest();
+  return String((h.readUInt32BE(h[19] & 15) & 0x7fffffff) % 1e6).padStart(6, "0");
+}
+async function workspace(page: Page, name: string) {
+  const email = `${name}-${tag}@example.com`;
+  await page.goto("/sign-in");
+  await page.getByRole("button", { name: "Create a workspace" }).first().click();
+  await page.getByLabel("Organization").fill(`E2E ${name} ${tag}`);
+  await page.getByLabel("Your name").fill("E2E Admin");
+  await page.getByLabel("Work email").fill(email);
+  await page.getByLabel("Password").fill("E2e-Passw0rd-long");
+  await page.getByRole("button", { name: "Create workspace" }).click();
+  await expect(page.getByRole("heading", { name: `E2E ${name} ${tag}` })).toBeVisible();
+  return email;
+}
+async function passwordSignIn(page: Page, email: string, pass = "E2e-Passw0rd-long") {
+  await page.goto("/sign-in");
+  await page.getByLabel("Work email").fill(email);
+  await page.getByLabel("Password").fill(pass);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+}
+async function enterSecret(page: Page) {
+  await page.getByText("Enter the key by hand").click();
+  const secret = (await page.locator("pre").first().innerText()).replace(/\s/g, "");
+  await page.getByLabel("Six-digit code").fill(totp(secret));
+  await page.getByRole("button", { name: "Turn on", exact: true }).last().click();
+  return secret;
+}
+
+test("two-step sign-in, invitation and a required policy", async ({ page, browser }) => {
+  const email = await workspace(page, "mfa");
+  await page.goto("/settings");
+  await page.getByRole("tab", { name: "Security" }).click();
+  await page.getByRole("button", { name: "Turn on" }).click();
+  await page.getByLabel("Your password").fill("E2e-Passw0rd-long");
+  await page.getByRole("button", { name: "Continue" }).click();
+  const secret = await enterSecret(page);
+  await expect(page.getByText("Save your recovery codes")).toBeVisible();
+  const recovery = (await page.locator("pre span").first().innerText()).trim();
+  await page.getByRole("button", { name: "I have saved them" }).click();
+  await expect(page.getByText("10 of 10 recovery codes left")).toBeVisible();
+
+  await page.getByRole("tab", { name: "General" }).click();
+  await page.getByLabel("Require two-step sign-in for").selectOption("everyone");
+  await expect(page.getByText("Saved")).toBeVisible();
+  await page.goto("/users");
+  await page.getByRole("button", { name: "Invite" }).click();
+  await page.getByRole("dialog").getByLabel("Email").fill(`guest-${tag}@example.com`);
+  await page.getByRole("dialog").getByLabel("Name").fill("Guest");
+  await page.getByRole("dialog").getByRole("button", { name: "Invite" }).click();
+  await expect(page.getByText("nothing was sent")).toBeVisible(); // email is not configured, and the page says so
+  const link = new URL((await page.getByRole("dialog").locator("pre").innerText()).trim());
+
+  const guest = await (await browser.newContext()).newPage();
+  await guest.goto(`/accept-invite${link.hash}`);
+  await expect(guest.getByRole("heading", { name: `Join E2E mfa ${tag}` })).toBeVisible();
+  expect(guest.url()).not.toContain("token");
+  await guest.getByLabel("Choose a password").fill("Guest-Passw0rd-long");
+  await guest.getByRole("button", { name: "Join" }).click();
+  await expect(guest.getByRole("heading", { name: "Set up two-step sign-in" })).toBeVisible();
+  await enterSecret(guest);
+  await guest.getByRole("button", { name: "I have saved them" }).click();
+  await expect(guest.getByRole("heading", { name: `E2E mfa ${tag}` })).toBeVisible();
+  await guest.goto(`/accept-invite${link.hash}`);
+  await expect(guest.getByText("no longer valid")).toBeVisible();
+
+  const again = await (await browser.newContext()).newPage();
+  await passwordSignIn(again, email);
+  await again.getByLabel("Six-digit code").fill("000000");
+  await again.getByRole("button", { name: "Continue" }).click();
+  await expect(again.getByRole("alert")).toContainText("not right");
+  await again.getByLabel("Six-digit code").fill(totp(secret, 1));
+  await again.getByRole("button", { name: "Continue" }).click();
+  await expect(again.getByRole("heading", { name: `E2E mfa ${tag}` })).toBeVisible();
+  const third = await (await browser.newContext()).newPage();
+  await passwordSignIn(third, email);
+  await third.getByRole("button", { name: "Use a recovery code" }).click();
+  await third.getByLabel("Recovery code").fill(recovery);
+  await third.getByRole("button", { name: "Continue" }).click();
+  await expect(third.getByRole("heading", { name: `E2E mfa ${tag}` })).toBeVisible();
+});
+
+test("a budget stops spending and says why", async ({ page }) => {
+  await workspace(page, "budget");
+  await page.goto("/budgets");
+  await expect(page.getByText("No limits are set")).toBeVisible();
+  await page.getByRole("button", { name: "New budget" }).click();
+  const d = page.getByRole("dialog");
+  await d.getByLabel("Name").fill("Trial");
+  await d.getByLabel("Token limit").fill("300");
+  await d.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Within limit")).toBeVisible();
+  await page.goto("/agents");
+  await page.getByRole("button", { name: "New agent" }).click();
+  const a = page.getByRole("dialog");
+  await a.getByLabel("Name").fill("Spender");
+  await a.getByLabel("What it does").fill("Spends");
+  await a.getByLabel("Model").selectOption("test-engine");
+  await a.getByLabel("Instructions").fill("Answer.");
+  await a.getByRole("button", { name: "Create agent" }).click();
+  await page.getByRole("link", { name: "Open in playground" }).click();
+  await page.getByLabel("Message").fill("hello there");
+  await page.getByLabel("Send").click();
+  await expect(page.getByText(/too little left for this request|is used up/).first()).toBeVisible();
+  await page.goto("/budgets");
+  await expect(page.getByText(/[1-9]\d* refused/)).toBeVisible();
+});
+
+test("a restricted document stays hidden from a colleague and its administrator", async ({ page, browser }) => {
+  await signIn(page, "engineer");
+  await page.goto("/knowledge");
+  await page.getByRole("switch", { name: /Keep new documents private/ }).click();
+  const name = `private-${tag}.md`;
+  await page.locator("input[type=file]").setInputFiles({ name, mimeType: "text/markdown", buffer: Buffer.from(`# Private ${tag}\n\nThe codename for the ${tag} programme is Zanzibar and it starts in March.`) });
+  const row = page.getByRole("row").filter({ hasText: name });
+  await expect(row.getByText("Ready")).toBeVisible({ timeout: 60000 });
+  await expect(row.getByText("Restricted")).toBeVisible();
+  const other = await (await browser.newContext()).newPage();
+  await signIn(other, "analyst");
+  await other.goto("/knowledge");
+  await expect(other.getByText("documents,").first()).toBeVisible();
+  await expect(other.getByText(name)).toHaveCount(0);
+  await other.getByLabel("Question").fill(`What is the codename for the ${tag} programme?`);
+  await other.getByLabel("Search passages only").click();
+  await expect(other.getByText(/passages in/)).toBeVisible();
+  await expect(other.getByText("Zanzibar")).toHaveCount(0);
+  const admin = await (await browser.newContext()).newPage();
+  await signIn(admin);
+  await admin.goto("/knowledge");
+  await expect(admin.getByRole("row").filter({ hasText: name }).getByText("You cannot read this")).toBeVisible();
+
+  await row.getByLabel(`Who can read ${name}`).click();
+  await page.getByLabel("Add a person, team or role").selectOption({ label: "Analyst" });
+  await page.getByRole("dialog").getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Access saved")).toBeVisible();
+  await other.getByLabel("Search passages only").click();
+  await expect(other.getByText("Zanzibar").first()).toBeVisible();
+  await row.getByLabel(`Delete ${name}`).click();
+  await expect(page.getByText("Document deleted")).toBeVisible();
 });
 
 test("wrong password is refused and a reload keeps the session", async ({ page }) => {

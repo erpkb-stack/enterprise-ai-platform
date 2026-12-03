@@ -36,6 +36,11 @@ class Settings(BaseSettings):
     refresh_token_days: int = 14
     allow_registration: bool = True
     seed_admin_password: str = ""
+    # A shared sign-in shown on the login page. Off unless DEMO_PASSWORD is set; the password is public by design,
+    # so the account gets a read-only role and cannot change its own security settings.
+    demo_email: str = "demo@halden.example.com"
+    demo_password: str = ""
+    demo_role: str = "Viewer"
 
     ollama_base_url: str = "http://localhost:11434"
     openai_api_key: str = ""
@@ -52,6 +57,14 @@ class Settings(BaseSettings):
     oidc_client_secret: str = ""
     oidc_redirect_uri: str = ""
     oidc_default_org: str = ""
+
+    # Blank host = email not configured: invitations and resets hand an administrator a link to pass on.
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_tls: str = "starttls"  # starttls | tls | none (local development only)
+    mail_from: str = ""
 
     s3_endpoint: str = ""
     s3_bucket: str = ""
@@ -90,7 +103,13 @@ class Settings(BaseSettings):
         self.redis_url = self.redis_url or f"redis://:{self.redis_password}@localhost:{self.redis_port}/0"
         if not self.jwt_secret or len(self.jwt_secret) < 32 or not self.encryption_key:
             raise ValueError("JWT_SECRET (32+ chars) and ENCRYPTION_KEY are required. Run scripts/bootstrap.sh.")
+        if self.smtp_tls not in ("starttls", "tls", "none") or (self.smtp_tls == "none" and self.eiaop_env != "local"):
+            raise ValueError("SMTP_TLS must be starttls or tls. Unencrypted mail is allowed only when EIAOP_ENV=local.")
         return self
+
+    @property
+    def mail_configured(self) -> bool:
+        return bool(self.smtp_host and self.mail_from)
 
     @property
     def oidc_configured(self) -> bool:

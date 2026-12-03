@@ -19,7 +19,7 @@ from app.workers.queue import enqueue
 
 log = get_logger(__name__)
 EVENTS = ["agent.execution.completed", "agent.execution.failed", "workflow.completed", "workflow.failed", "approval.requested",
-          "evaluation.completed", "document.ready"]
+          "evaluation.completed", "document.ready", "budget.warning", "budget.exceeded"]
 
 
 async def publish_event(org_id: str, event: str, payload: dict[str, Any]) -> None:

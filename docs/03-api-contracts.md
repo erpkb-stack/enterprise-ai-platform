@@ -13,12 +13,15 @@ Auth: `Authorization: Bearer <jwt>` or `X-API-Key`. `Idempotency-Key` honoured o
 | Area | Endpoints |
 |---|---|
 | Auth | `POST auth/register · login · refresh · logout`, `GET auth/me`, `GET auth/oidc/login · callback`, `auth/api-keys` |
-| Users | `users`, `roles`, `teams`, `permissions` |
+| Sign-in security | `auth/mfa` + `begin · confirm · disable · recovery-codes · verify · enroll/begin · enroll/confirm`, `auth/password/forgot · reset`, `auth/invitations/inspect · accept` |
+| Users | `users` + `reset-password · reset-mfa`, `invitations`, `roles`, `teams`, `permissions` |
+| Budgets | CRUD `budgets`, `budgets/{id}/history`. A refused call returns 402 `budget_exceeded` |
 | Agents | CRUD `agents`, `versions`, `clone`, `archive`, `publish`, `execute`, `execute/stream` (SSE), `executions` |
 | Workflows | CRUD `workflows`, `validate`, `execute`, `workflow-executions/{id}` + `cancel · resume · events` (SSE), `approvals/{id}/decide` |
 | Tools / MCP | `tools`, `tools/{id}/execute`, `mcp-servers` + `connect · discover · test` |
 | Models | `models`, `providers`, `models/route`, `models/chat`, `models/requests` |
 | Knowledge | `knowledge-bases`, `documents` (upload / web), `retrieval/search · answer · evaluate` |
+| Access | `knowledge-bases/{id}/access`, `documents/{id}/access`, `access/subjects`; uploads take `visibility=restricted` |
 | Memory | `memory` CRUD, `memory/search` |
 | Analytics | `data-sources`, `analytics/ask · validate · execute · history`, `analytics/insights` |
 | Evaluation | `evaluation/datasets · cases · runs · compare · feedback · calibrate` |

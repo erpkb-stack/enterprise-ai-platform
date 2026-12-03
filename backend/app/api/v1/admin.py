@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from typing import Any
+from datetime import UTC, datetime
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, EmailStr, Field, HttpUrl
@@ -15,6 +16,8 @@ from app.core.responses import Page, ok, page_params, paged
 from app.core.webhooks import EVENTS
 from app.database.models import (
     AuditEvent,
+    AuthToken,
+    EmailMessage,
     Job,
     Organization,
     RefreshToken,
@@ -24,12 +27,13 @@ from app.database.models import (
     Team,
     TeamMember,
     User,
+    UserMfa,
     UserRole,
     Webhook,
     WebhookDelivery,
 )
 from app.database.session import system_session
-from app.security import auth
+from app.security import auth, identity, mfa
 from app.security.audit import audit, verify_chain
 from app.security.principal import PERMISSIONS
 from app.security.secrets import put_secret
@@ -41,6 +45,12 @@ class UserCreate(BaseModel):
     email: EmailStr
     name: str = Field(min_length=1, max_length=80)
     password: str = Field(max_length=200)
+    role_ids: list[str] = Field(min_length=1)
+
+
+class InviteBody(BaseModel):
+    email: EmailStr
+    name: str = Field("", max_length=80)
     role_ids: list[str] = Field(min_length=1)
 
 
@@ -66,6 +76,7 @@ class SettingsBody(BaseModel):
     pii_redaction: bool | None = None
     block_on_injection: bool | None = None
     require_approval_for_high_risk: bool | None = None
+    require_mfa: Literal["off", "administrators", "everyone"] | None = None
     web_connector_hosts: list[str] | None = None
     retention_days: dict[str, int] | None = None
 
@@ -106,7 +117,8 @@ async def users(p: CurrentUser, db: Db, page: Page = Depends(page_params)) -> An
     roles: dict[str, list[dict[str, str]]] = {}
     for uid, rid, name in (await db.execute(select(UserRole.user_id, Role.id, Role.name).join(Role, Role.id == UserRole.role_id))).all():
         roles.setdefault(uid, []).append({"id": rid, "name": name})
-    return paged([dump(u, "password_hash", "oidc_subject", roles=roles.get(u.id, []), sso=bool(u.oidc_subject)) for u in rows],
+    secured = set((await db.scalars(select(UserMfa.user_id).where(UserMfa.enabled_at.is_not(None)))).all())
+    return paged([dump(u, "password_hash", "oidc_subject", roles=roles.get(u.id, []), sso=bool(u.oidc_subject), mfa=u.id in secured) for u in rows],
                  total or 0, page)
 
 
@@ -147,6 +159,52 @@ async def update_user(user_id: str, body: UserUpdate, p: CurrentUser, db: Db) ->
         user.is_active = body.is_active
     await audit(db, p, "user.update", "user", user_id, **body.model_dump(exclude_none=True))
     return ok(dump(user, "password_hash", "oidc_subject"))
+
+
+@router.post("/users/{user_id}/reset-mfa", tags=["Users"])
+async def reset_mfa(user_id: str, p: CurrentUser) -> Any:
+    await identity.admin_reset_mfa(p, user_id)
+    return ok({"reset": True})
+
+
+@router.post("/users/{user_id}/reset-password", tags=["Users"])
+async def reset_password(user_id: str, p: CurrentUser) -> Any:
+    """Emails a reset link, or returns it once when email is not configured."""
+    return ok(await identity.admin_reset_password(p, user_id))
+
+
+@router.get("/invitations", tags=["Users"])
+async def invitations(p: CurrentUser, db: Db) -> Any:
+    p.require("users.manage")
+    rows = (await db.scalars(select(AuthToken).where(AuthToken.purpose == "invite", AuthToken.used_at.is_(None))
+                             .order_by(AuthToken.created_at.desc()).limit(200))).all()
+    names = dict((await db.execute(select(Role.id, Role.name))).all())
+    sent = {m.to_address: m for m in (await db.scalars(select(EmailMessage).where(EmailMessage.kind == "invite").order_by(EmailMessage.created_at))).all()}
+    now = datetime.now(UTC)
+    return ok([{"id": r.id, "email": r.email, "name": r.data.get("name", ""), "roles": [names[i] for i in r.data["role_ids"] if i in names],
+                "created_at": r.created_at, "expires_at": r.expires_at, "expired": r.expires_at < now,
+                "delivery": ({"status": m.status, "error": m.error} if (m := sent.get(r.email)) and m.created_at >= r.created_at else None)}
+               for r in rows])
+
+
+@router.post("/invitations", tags=["Users"], status_code=201)
+async def invite(body: InviteBody, p: CurrentUser, db: Db) -> Any:
+    """Emails the invitation, or returns its link once when email is not configured. Inviting again replaces the earlier link."""
+    p.require("users.manage")
+    await _check_roles(p, db, body.role_ids)
+    return ok(await identity.invite(p, db, body.email, body.name, body.role_ids))
+
+
+@router.delete("/invitations/{invite_id}", tags=["Users"])
+async def revoke_invite(invite_id: str, p: CurrentUser, db: Db) -> Any:
+    p.require("users.manage")
+    row = await db.scalar(select(AuthToken).where(AuthToken.organization_id == p.org_id, AuthToken.id == invite_id,
+                                                  AuthToken.purpose == "invite", AuthToken.used_at.is_(None)))
+    if not row:
+        raise NotFound("Invitation not found")
+    row.used_at = datetime.now(UTC)
+    await audit(db, p, "user.invite_revoked", "invitation", invite_id, email=row.email)
+    return ok({"revoked": True})
 
 
 @router.get("/permissions", tags=["Users"])
@@ -242,6 +300,8 @@ async def get_platform_settings(p: CurrentUser, db: Db) -> Any:
                    "oidc": {"configured": s.oidc_configured, "how": "Set OIDC_ISSUER, OIDC_CLIENT_ID, OIDC_REDIRECT_URI"},
                    "object_storage": {"configured": s.s3_configured, "active": "S3" if s.s3_configured else "Encrypted local disk",
                                       "how": "Set S3_BUCKET, S3_ACCESS_KEY, S3_SECRET_KEY"},
+                   "email": {"configured": s.mail_configured, "active": s.smtp_host if s.mail_configured else None,
+                             "how": "Set SMTP_HOST and MAIL_FROM. Until then invitations and resets give you a link to pass on."},
                    "otlp": {"configured": bool(s.otel_exporter_otlp_endpoint), "how": "Set OTEL_EXPORTER_OTLP_ENDPOINT"}},
                "webhook_events": EVENTS})
 
@@ -256,6 +316,11 @@ async def update_settings(body: SettingsBody, p: CurrentUser, db: Db) -> Any:
                if k not in ("trace_spans", "tool_executions", "sql_queries", "audit_events") or not 1 <= v <= 3650}
         if bad:
             raise ValidationFailed("Retention must be 1-3650 days for a known record type", bad)
+    if change.get("require_mfa", "off") != "off":
+        # Whoever switches this on must be able to sign in again afterwards.
+        me = await db.get(User, p.user_id)
+        if me.password_hash and not await mfa.enabled(db, p.user_id):
+            raise Conflict("Turn on two-step sign-in for your own account first")
     org.settings = {**org.settings, **change}
     await audit(db, p, "settings.update", "organization", org.id, **change)
     return ok(org.settings)

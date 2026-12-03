@@ -1,4 +1,4 @@
-import { Activity, BarChart3, BookOpen, Bot, Brain, CheckCheck, FlaskConical, GitBranch, LayoutDashboard, LogOut, Menu, MessageSquareText, Monitor, Moon, Network, Plug, Settings, SlidersHorizontal, Sun, Users, Waypoints, Wrench, X } from "lucide-react";
+import { Activity, BarChart3, BookOpen, Bot, Brain, CheckCheck, FlaskConical, GitBranch, LayoutDashboard, LogOut, Menu, MessageSquareText, Monitor, Moon, Network, Plug, Settings, SlidersHorizontal, Sun, Users, Wallet, Waypoints, Wrench, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { Button } from "@/components/ui";
@@ -14,7 +14,7 @@ const NAV: { group: string; items: [string, string, typeof Bot, string?][] }[] =
   { group: "Connect", items: [["/mcp", "MCP servers", Plug], ["/tools", "Tools", Wrench], ["/models", "Model gateway", Network]] },
   { group: "Know", items: [["/knowledge", "Knowledge", BookOpen], ["/pipeline", "RAG pipeline", SlidersHorizontal], ["/memory", "Memory", Brain]] },
   { group: "Assure", items: [["/evaluation", "Evaluation", FlaskConical], ["/observability", "Observability", Activity], ["/traces", "Traces", Waypoints]] },
-  { group: "Administer", items: [["/users", "Users and roles", Users, "users.manage"], ["/settings", "Settings", Settings]] },
+  { group: "Administer", items: [["/users", "Users and roles", Users, "users.manage"], ["/budgets", "Budgets", Wallet, "observability.read"], ["/settings", "Settings", Settings]] },
 ];
 export const Mark = ({ className }: { className?: string }) => (
   <svg viewBox="0 0 32 32" className={className} aria-hidden><path d="M7 23v-7.5a9 9 0 0 1 18 0V23" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" /><circle cx="16" cy="15.5" r="3" fill="var(--accent)" /><path d="M16 19v6" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" /></svg>

@@ -23,7 +23,7 @@ from app.observability.tracing import preview, span
 from app.retrieval import grounding
 from app.retrieval.chunking import count_tokens, sentences
 from app.retrieval.rerank import get_reranker
-from app.security import injection
+from app.security import injection, restricted
 from app.security.principal import Principal
 
 log = get_logger(__name__)
@@ -64,6 +64,7 @@ class Hit:
     ranks: dict[str, Any] = field(default_factory=dict)
     compressed: str = ""
     flags: list[str] = field(default_factory=list)
+    restricted: bool = False
 
     @property
     def context(self) -> str:
@@ -72,7 +73,8 @@ class Hit:
     def to_dict(self, n: int | None = None) -> dict[str, Any]:
         return {"n": n, "chunk_id": self.chunk_id, "document_id": self.document_id, "title": self.title,
                 "heading": self.heading, "content": self.content, "context": self.context, "score": round(self.score, 4),
-                "page": self.page, "source_uri": self.source_uri, "ranks": self.ranks, "flags": self.flags}
+                "page": self.page, "source_uri": self.source_uri, "ranks": self.ranks, "flags": self.flags,
+                "restricted": self.restricted}
 
 
 @dataclass
@@ -97,10 +99,10 @@ def expand(query: str, synonyms: dict[str, list[str]]) -> str:
     return f"{query} {' '.join(extra)}" if extra else query
 
 
-async def _kbs(org: str, kb_ids: list[str] | None) -> list[KnowledgeBase]:
+async def _kbs(org: str, user: str, kb_ids: list[str] | None) -> list[KnowledgeBase]:
     from sqlalchemy import select
 
-    async with tenant_session(org) as db:
+    async with tenant_session(org, user) as db:  # RLS hides bases this user may not read
         stmt = select(KnowledgeBase).where(KnowledgeBase.organization_id == org)
         if kb_ids:
             stmt = stmt.where(KnowledgeBase.id.in_(kb_ids))
@@ -110,32 +112,41 @@ async def _kbs(org: str, kb_ids: list[str] | None) -> list[KnowledgeBase]:
     return rows
 
 
-_SELECT = """c.id chunk_id, c.document_id, d.title, c.heading, c.content, c.meta, d.source_uri"""
+_SELECT = """c.id chunk_id, c.document_id, d.title, c.heading, c.content, c.meta, d.source_uri,
+    (d.visibility = 'restricted' OR k.visibility = 'restricted') restricted"""
+_GRANT = """EXISTS (SELECT 1 FROM access_grants g WHERE g.organization_id = :org AND g.resource_type = '{kind}' AND g.resource_id = {id} AND (
+    (g.subject_type = 'user' AND g.subject_id = CAST(:uid AS uuid))
+    OR (g.subject_type = 'team' AND g.subject_id IN (SELECT team_id FROM team_members WHERE user_id = CAST(:uid AS uuid)))
+    OR (g.subject_type = 'role' AND g.subject_id IN (SELECT role_id FROM user_roles WHERE user_id = CAST(:uid AS uuid)))))"""
+# The same rule the database enforces (migration 0003), stated again here so that either layer alone is sufficient.
+READABLE = f"""(k.visibility = 'organization' OR k.created_by = CAST(:uid AS uuid) OR {_GRANT.format(kind='knowledge_base', id='k.id')})
+    AND (d.visibility = 'inherit' OR d.uploaded_by = CAST(:uid AS uuid) OR {_GRANT.format(kind='document', id='d.id')})"""
 
 
-async def _keyword(org: str, kbs: list[str], query: str, n: int, filters: dict[str, Any]) -> list[Any]:
+async def _keyword(org: str, user: str, kbs: list[str], query: str, n: int, filters: dict[str, Any]) -> list[Any]:
     # OR semantics: natural-language questions rarely contain only words present in the answer.
-    async with tenant_session(org) as db:
+    async with tenant_session(org, user) as db:
         return list((await db.execute(text(f"""
             WITH q AS (SELECT to_tsquery('english', nullif(array_to_string(array(
                 SELECT quote_literal(lexeme) FROM unnest(to_tsvector('english', :q))), ' | '), '')) tsq)
             SELECT {_SELECT}, ts_rank_cd(c.tsv, q.tsq, 33) s FROM document_chunks c
-            JOIN documents d ON d.id = c.document_id, q
+            JOIN documents d ON d.id = c.document_id JOIN knowledge_bases k ON k.id = d.knowledge_base_id, q
             WHERE c.organization_id = :org AND c.knowledge_base_id = ANY(CAST(:kbs AS uuid[])) AND c.tsv @@ q.tsq
-              AND d.status = 'ready' AND d.meta @> CAST(:f AS jsonb)
-            ORDER BY s DESC LIMIT :n"""), {"q": query, "org": org, "kbs": kbs, "n": n, "f": _json(filters)})).all())
+              AND d.status = 'ready' AND d.meta @> CAST(:f AS jsonb) AND {READABLE}
+            ORDER BY s DESC LIMIT :n"""), {"q": query, "org": org, "uid": user, "kbs": kbs, "n": n, "f": _json(filters)})).all())
 
 
-async def _semantic(org: str, kbs: list[str], vec: list[float], model: str, n: int, filters: dict[str, Any]) -> list[Any]:
-    async with tenant_session(org) as db:
+async def _semantic(org: str, user: str, kbs: list[str], vec: list[float], model: str, n: int, filters: dict[str, Any]) -> list[Any]:
+    async with tenant_session(org, user) as db:
         await db.execute(text("SET LOCAL hnsw.iterative_scan = 'relaxed_order'"))
         return list((await db.execute(text(f"""
             SELECT {_SELECT}, 1 - (e.vector <=> CAST(:v AS vector)) s FROM embeddings e
             JOIN document_chunks c ON c.id = e.chunk_id JOIN documents d ON d.id = c.document_id
+            JOIN knowledge_bases k ON k.id = d.knowledge_base_id
             WHERE e.organization_id = :org AND e.model = :m AND c.knowledge_base_id = ANY(CAST(:kbs AS uuid[]))
-              AND d.status = 'ready' AND d.meta @> CAST(:f AS jsonb)
+              AND d.status = 'ready' AND d.meta @> CAST(:f AS jsonb) AND {READABLE}
             ORDER BY e.vector <=> CAST(:v AS vector) LIMIT :n"""),
-            {"v": str(vec), "org": org, "m": model, "kbs": kbs, "n": n, "f": _json(filters)})).all())
+            {"v": str(vec), "org": org, "uid": user, "m": model, "kbs": kbs, "n": n, "f": _json(filters)})).all())
 
 
 def _json(v: Any) -> str:
@@ -176,7 +187,7 @@ async def retrieve(principal: Principal, query: str, kb_ids: list[str] | None = 
                    filters: dict[str, Any] | None = None) -> Retrieval:
     principal.require("knowledge.read")
     org, start = principal.org_id, time.perf_counter()
-    kbs = await _kbs(org, kb_ids)
+    kbs = await _kbs(org, principal.user_id, kb_ids)
     cfg = validate_pipeline({**(kbs[0].pipeline if kbs else {}), **(overrides or {})})
     if not kbs:
         return Retrieval(query, [query], [], cfg, 0, [], {})
@@ -203,11 +214,11 @@ async def retrieve(principal: Principal, query: str, kb_ids: list[str] | None = 
             t0 = time.perf_counter()
             tasks: list[Any] = []
             if cfg["mode"] in ("hybrid", "keyword"):
-                tasks.append(("keyword", _keyword(org, ids, q, cfg["candidates"], filters or {}), cfg["keyword_weight"]))
+                tasks.append(("keyword", _keyword(org, principal.user_id, ids, q, cfg["candidates"], filters or {}), cfg["keyword_weight"]))
             if cfg["mode"] in ("hybrid", "semantic"):
                 try:
                     vec = await embed_query(org, q, model)
-                    tasks.append(("semantic", _semantic(org, ids, vec, model, cfg["candidates"], filters or {}),
+                    tasks.append(("semantic", _semantic(org, principal.user_id, ids, vec, model, cfg["candidates"], filters or {}),
                                   cfg["vector_weight"]))
                 except AppError as exc:
                     if cfg["mode"] == "semantic":
@@ -219,7 +230,8 @@ async def retrieve(principal: Principal, query: str, kb_ids: list[str] | None = 
                 for rank, r in enumerate(rows, 1):
                     h = fused.setdefault(str(r.chunk_id), Hit(str(r.chunk_id), str(r.document_id), r.title, r.heading,
                                                               r.content, 0.0, (r.meta or {}).get("page"), r.source_uri,
-                                                              flags=(r.meta or {}).get("injection", [])))
+                                                              flags=(r.meta or {}).get("injection", []),
+                                                              restricted=r.restricted))
                     h.score += weight / (cfg["rrf_k"] + rank)
                     h.ranks.setdefault(kind, {"rank": rank, "score": round(float(r.s), 4)})
         pool = sorted(fused.values(), key=lambda h: -h.score)
@@ -257,10 +269,22 @@ async def retrieve(principal: Principal, query: str, kb_ids: list[str] | None = 
             budget = max(50, int(cfg["context_tokens"]) // len(hits))
             for h in hits:
                 h.compressed = compress(query, h.content, budget)
+        if any(h.restricted for h in hits):
+            await restricted.mark(org, principal.user_id)  # before anyone else could see what this run derives from them
         latency = (time.perf_counter() - start) * 1000
         metrics.RETRIEVALS.labels(strategy=cfg["mode"]).observe(latency / 1000)
         sp.set(hits=len(hits), top_score=hits[0].score if hits else 0, degraded=degraded, documents=[h.title for h in hits])
     return Retrieval(query, queries, hits, cfg, latency, degraded, timings)
+
+
+async def still_readable(principal: Principal, hits: list[Hit]) -> bool:
+    """Whether someone resuming earlier work may still read what it was built from."""
+    ids = {h.document_id for h in hits if h.restricted}
+    if not ids:
+        return True
+    async with tenant_session(principal.org_id, principal.user_id) as db:
+        n = await db.scalar(text("SELECT count(*) FROM documents WHERE id = ANY(CAST(:i AS uuid[]))"), {"i": list(ids)})
+    return n == len(ids)
 
 
 def context_block(hits: list[Hit]) -> str:

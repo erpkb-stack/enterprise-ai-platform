@@ -22,6 +22,7 @@ PERMISSIONS: dict[str, str] = {
     "models.invoke": "Invoke models directly",
     "knowledge.read": "Search knowledge",
     "knowledge.write": "Ingest and delete documents",
+    "knowledge.admin": "Manage who can read any document",
     "memory.read": "Read own and shared memory",
     "memory.write": "Write own memory",
     "memory.share": "Write shared organizational knowledge",
@@ -33,6 +34,7 @@ PERMISSIONS: dict[str, str] = {
     "evaluation.run": "Run evaluations and edit datasets",
     "observability.read": "View traces and telemetry",
     "audit.read": "View the audit trail",
+    "budgets.manage": "Set spending limits",
     "users.manage": "Manage users, roles and teams",
     "platform.manage": "Change platform settings and webhooks",
 }
@@ -41,7 +43,8 @@ _READS = {p for p in PERMISSIONS if p.endswith(".read")} - {"audit.read", "ops.r
 ROLE_TEMPLATES: dict[str, tuple[str, set[str]]] = {
     "Administrator": ("Full control of the organization", set(PERMISSIONS)),
     "Engineer": ("Builds agents, tools, workflows and evaluations",
-                 set(PERMISSIONS) - {"users.manage", "platform.manage", "audit.read", "analytics.sensitive", "models.manage"}),
+                 set(PERMISSIONS) - {"users.manage", "platform.manage", "audit.read", "analytics.sensitive", "models.manage", "knowledge.admin",
+                                     "budgets.manage"}),
     "Analyst": ("Asks questions of data and knowledge",
                 _READS | {"agents.execute", "workflows.execute", "tools.execute", "analytics.query", "analytics.sql",
                           "memory.write", "knowledge.write"}),

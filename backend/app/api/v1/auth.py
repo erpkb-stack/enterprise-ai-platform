@@ -3,19 +3,19 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, BackgroundTasks, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.api.deps import CurrentUser, Db, dump
 from app.core.config import get_settings
 from app.core.crypto import new_token, sha256
 from app.core.errors import NotFound, PermissionDenied, ValidationFailed
 from app.core.responses import ok
-from app.database.models import ApiKey, Organization, Role, User, UserRole
+from app.database.models import ApiKey, MfaRecoveryCode, Organization, Role, User, UserRole
 from app.database.session import system_session
-from app.security import auth, oidc, ratelimit
+from app.security import auth, demo, identity, mfa, oidc, ratelimit
 from app.security.audit import audit
 from app.security.principal import PERMISSIONS
 
@@ -66,9 +66,131 @@ async def register(body: Register, request: Request) -> Any:
 
 @router.post("/login")
 async def login(body: Login, request: Request) -> Any:
+    """A session, or `mfa_required` / `mfa_enrollment_required` with a challenge to complete first."""
     await ratelimit.check(f"login:{_ip(request)}:{body.email.lower()}", 20, fail_open=False)
-    _, tokens = await auth.login(body.email, body.password)
-    return ok(tokens)
+    return ok(await auth.login(body.email, body.password))
+
+
+class Challenge(BaseModel):
+    challenge: str = Field(min_length=20, max_length=200)
+
+
+class ChallengeCode(Challenge):
+    code: str = Field(min_length=6, max_length=40)
+
+
+class Password(BaseModel):
+    password: str = Field(max_length=200)
+
+
+class Code(BaseModel):
+    code: str = Field(min_length=6, max_length=40)
+
+
+class PasswordCode(Password, Code):
+    pass
+
+
+class LinkToken(BaseModel):
+    token: str = Field(min_length=20, max_length=200)
+
+
+class ResetBody(LinkToken):
+    password: str = Field(max_length=200)
+
+
+class AcceptBody(ResetBody):
+    name: str = Field(min_length=1, max_length=80)
+
+
+class Email(BaseModel):
+    email: EmailStr
+
+
+@router.post("/mfa/verify")
+async def mfa_verify(body: ChallengeCode, request: Request) -> Any:
+    await ratelimit.check(f"mfa:{_ip(request)}", 20, fail_open=False)
+    return ok(await identity.verify_challenge(body.challenge, body.code))
+
+
+@router.post("/mfa/enroll/begin")
+async def mfa_enroll_begin(body: Challenge, request: Request) -> Any:
+    await ratelimit.check(f"mfa:{_ip(request)}", 20, fail_open=False)
+    return ok(await identity.begin_enrollment(body.challenge))
+
+
+@router.post("/mfa/enroll/confirm")
+async def mfa_enroll_confirm(body: ChallengeCode, request: Request) -> Any:
+    await ratelimit.check(f"mfa:{_ip(request)}", 20, fail_open=False)
+    return ok(await identity.confirm_enrollment(body.challenge, body.code))
+
+
+def _interactive(p: CurrentUser) -> None:
+    demo.refuse(p.email)
+    if p.auth_method != "jwt":
+        raise PermissionDenied("Sign in to change security settings; an API key cannot")
+
+
+@router.get("/mfa")
+async def mfa_status(p: CurrentUser) -> Any:
+    async with system_session() as db:
+        user = await db.get(User, p.user_id)
+        left = await db.scalar(select(func.count()).select_from(MfaRecoveryCode).where(
+            MfaRecoveryCode.user_id == p.user_id, MfaRecoveryCode.used_at.is_(None)))
+        return ok({"enabled": await mfa.enabled(db, p.user_id), "required": await mfa.required(db, user),
+                   "password_account": bool(user.password_hash), "recovery_codes_left": left})
+
+
+@router.post("/mfa/begin")
+async def mfa_begin(body: Password, p: CurrentUser) -> Any:
+    _interactive(p)
+    return ok(await identity.enroll_begin_signed_in(p, body.password))
+
+
+@router.post("/mfa/confirm")
+async def mfa_confirm(body: Code, p: CurrentUser, request: Request) -> Any:
+    _interactive(p)
+    return ok({"recovery_codes": await identity.enroll_confirm_signed_in(p, getattr(request.state, "session_family", None), body.code)})
+
+
+@router.post("/mfa/disable")
+async def mfa_disable(body: PasswordCode, p: CurrentUser) -> Any:
+    _interactive(p)
+    await identity.disable(p, body.password, body.code)
+    return ok({"enabled": False})
+
+
+@router.post("/mfa/recovery-codes")
+async def mfa_recovery(body: PasswordCode, p: CurrentUser) -> Any:
+    _interactive(p)
+    return ok({"recovery_codes": await identity.replace_recovery_codes(p, body.password, body.code)})
+
+
+@router.post("/password/forgot", status_code=202)
+async def forgot(body: Email, request: Request, later: BackgroundTasks) -> Any:
+    await ratelimit.check(f"forgot:{_ip(request)}", 10, fail_open=False)
+    await ratelimit.check(f"forgot:{body.email.lower()}", 3, fail_open=False)
+    later.add_task(identity.forgot_password, body.email)
+    return ok({"message": "If that address has an account, a reset link is on its way."})
+
+
+@router.post("/password/reset")
+async def reset(body: ResetBody, request: Request) -> Any:
+    await ratelimit.check(f"reset:{_ip(request)}", 20, fail_open=False)
+    await identity.reset_password(body.token, body.password)
+    return ok({"reset": True})
+
+
+@router.post("/invitations/inspect")
+async def invite_inspect(body: LinkToken, request: Request) -> Any:
+    await ratelimit.check(f"invite:{_ip(request)}", 30, fail_open=False)
+    return ok(await identity.inspect_invite(body.token))
+
+
+@router.post("/invitations/accept", status_code=201)
+async def invite_accept(body: AcceptBody, request: Request) -> Any:
+    await ratelimit.check(f"invite:{_ip(request)}", 30, fail_open=False)
+    return ok(await identity.accept_invite(body.token, body.name, body.password))
 
 
 @router.post("/refresh")
@@ -94,7 +216,8 @@ async def me(p: CurrentUser, db: Db) -> Any:
 @router.get("/config")
 async def config() -> Any:
     s = get_settings()
-    return ok({"oidc": s.oidc_configured, "registration": s.allow_registration})
+    return ok({"oidc": s.oidc_configured, "registration": s.allow_registration, "email": s.mail_configured,
+               "demo": {"email": s.demo_email, "password": s.demo_password} if demo.enabled() else None})
 
 
 @router.get("/oidc/login")
@@ -117,6 +240,7 @@ async def list_keys(p: CurrentUser, db: Db) -> Any:
 
 @router.post("/api-keys", status_code=201)
 async def create_key(body: KeyCreate, p: CurrentUser, db: Db) -> Any:
+    demo.refuse(p.email)
     if unknown := set(body.scopes) - set(PERMISSIONS):
         raise ValidationFailed("Unknown scopes", {"scopes": sorted(unknown)})
     raw = new_token("eiaop_", 32)

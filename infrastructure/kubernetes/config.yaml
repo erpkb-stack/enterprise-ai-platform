@@ -10,5 +10,5 @@ data:
   PUBLIC_WEB_URL: https://eiaop.example.com
 # Create the Secret from your vault; it is deliberately not in this repository. Required keys:
 #   SYSTEM_DATABASE_URL, DATABASE_URL, REDIS_URL, JWT_SECRET, ENCRYPTION_KEY, ANALYTICS_ADMIN_URL, ANALYTICS_RO_URL
-#   S3_BUCKET, S3_ACCESS_KEY, S3_SECRET_KEY, and any provider keys.
+#   S3_BUCKET, S3_ACCESS_KEY, S3_SECRET_KEY, SMTP_PASSWORD and any provider keys.
 # kubectl -n eiaop create secret generic eiaop-secrets --from-env-file=production.env

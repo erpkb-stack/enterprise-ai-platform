@@ -11,6 +11,7 @@ from typing import Any
 from sqlalchemy import select
 
 from app.analytics import insights as ins
+from app.analytics import periods as per
 from app.analytics.datasources import SqlAlchemyAdapter, get_adapter
 from app.analytics.sql_guard import Guarded, GuardPolicy, validate_sql
 from app.core.config import get_settings
@@ -166,6 +167,33 @@ def repair_hint(message: str) -> str:
     return next((h for k, h in _HINTS if k in message.lower()), "")
 
 
+def _time_kind(question: str) -> str:
+    if per.is_relative(question):
+        return "relative"
+    return "fixed" if per.periods(question) else "none"
+
+
+def pick_examples(verified: list[dict[str, str]], question: str, k: int = 2, dialect: str = "postgres") -> list[dict[str, str]]:
+    """Examples are copied closely by small models, filters included. Offer one only when it is about the same thing
+    (a shared word besides time). One that treats time differently from the question (relative, fixed dates,
+    or not at all) is shown with its period removed, so its joins and formulas still help; if that is not clean, it is left out."""
+    q = {stem(w) for w in words(question)}
+    want = _time_kind(question)
+    scored = []
+    for v in verified:
+        kind = _time_kind(v["question"])
+        if kind not in (want, "none"):
+            stripped = per.without_time(v["question"], v["sql"], dialect)
+            if stripped is None:
+                continue
+            v = {"question": stripped[0], "sql": stripped[1]}
+        shared = q & {stem(w) for w in words(v["question"])}
+        if not shared:
+            continue
+        scored.append((-len(shared) / (len(words(v["question"])) ** 0.5 or 1), v))
+    return [v for _, v in sorted(scored, key=lambda s: s[0])[:k]]
+
+
 def build_prompt(src: DataSource, dialect: str, question: str, tables: list[str], policy: GuardPolicy) -> list[ChatMessage]:
     layer = src.semantic_layer
     lines = []
@@ -176,15 +204,16 @@ def build_prompt(src: DataSource, dialect: str, question: str, tables: list[str]
         fks = "".join(f"; {f['columns'][0]} -> {f['ref_table']}.{f['ref_columns'][0]}" for f in d["foreign_keys"])
         lines.append(f"{t}({cols}){fks}")
     q = {stem(w) for w in words(question)}
-    glossary = [f"{k} = {v}" for k, v in layer.get("glossary", {}).items() if {stem(w) for w in words(k)} & q]
-    verified = sorted(layer.get("verified_queries", []),
-                      key=lambda v: -len(q & {stem(w) for w in words(v["question"])}) / (len(words(v["question"])) ** 0.5 or 1))[:2]
-    shots = "\n".join(f"Q: {v['question']}\nSQL: {v['sql']}" for v in verified)
+    # A definition applies when every word of its term is in the question: "previous quarter" is not about "each quarter".
+    glossary = [f"{k} = {v}" for k, v in layer.get("glossary", {}).items() if {stem(w) for w in words(k)} <= q]
+    shots = "\n".join(f"Q: {v['question']}\nSQL: {v['sql']}" for v in pick_examples(layer.get("verified_queries", []), question, dialect=dialect))
+    timing = per.time_guidance(question)
     today = date.today()
     system = (f"You write one {dialect} SELECT query. Use only these tables and columns. Today is {today.isoformat()}.\n"
               f"Tables:\n" + "\n".join(lines)
               + ("\nDefinitions:\n" + "\n".join(glossary) if glossary else "")
-              + ("\nVerified examples:\n" + shots if shots else "")
+              + ("\nVerified examples (copy their joins and formulas, not their filters):\n" + shots if shots else "")
+              + ("\nDates:\n" + timing if timing else "")
               + "\nSelect only the grouping columns and the measure asked for. Changes, rankings and anomalies are calculated later, "
               "so do not use window functions. Reply with SQL only.")
     return [ChatMessage("system", system), ChatMessage("user", f"Q: {question}\nSQL:")]
@@ -260,13 +289,14 @@ async def run_query(p: Principal, query_id: str, *, sql_override: str | None = N
                 for attempt in range(3):
                     res = await gateway.chat(CallContext(org, "nl2sql", row.execution_id),
                                              ChatRequest(messages, max_tokens=320, temperature=0.0), model=model)
-                    sql = extract_sql(res.text)
+                    sql = per.exact_division(extract_sql(res.text), adapter.dialect)
                     try:
                         guarded = None
                         candidate = check(p, src, adapter, sql)
                         check_shape(fetch, candidate.sql, {c.lower() for t in tables for c in src.schema_cache["tables"][t]["columns"]},
                                     adapter.dialect)
                         check_definitions(fetch, candidate.sql, src.semantic_layer, adapter.dialect)
+                        per.check_periods(fetch, candidate.sql, adapter.dialect)
                         est = await adapter.estimate_cost(candidate.sql)  # also proves it plans against the live schema
                         guarded = candidate
                         break

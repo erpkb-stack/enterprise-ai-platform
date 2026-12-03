@@ -50,12 +50,17 @@ def _reject_foreign_rows(session: Any, *_: Any) -> None:
 
 
 @asynccontextmanager
-async def tenant_session(org_id: str) -> AsyncIterator[AsyncSession]:
-    """A transaction bound to one organization. RLS rejects every row of any other tenant."""
+async def tenant_session(org_id: str, user_id: str | None = None) -> AsyncIterator[AsyncSession]:
+    """A transaction bound to one organization. RLS rejects every row of any other tenant.
+
+    With a user, RLS also hides documents that user may not read. Without one, the caller is a platform path and must check
+    permissions itself."""
     maker = async_sessionmaker(_engine("app"), expire_on_commit=False)
     async with maker() as session, session.begin():
         session.info["org_id"] = str(org_id)
-        await session.execute(text("SELECT set_config('app.org_id', :o, true)"), {"o": str(org_id)})
+        # One round trip for both, because it is paid by every transaction.
+        await session.execute(text("SELECT set_config('app.org_id', :o, true), set_config('app.user_id', :u, true)"),
+                              {"o": str(org_id), "u": str(user_id or "")})
         yield session
 
 

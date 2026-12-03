@@ -18,7 +18,20 @@ from sqlalchemy import text
 from starlette.exceptions import HTTPException
 
 import app.tools.builtin  # noqa: F401  registers built-in tools
-from app.api.v1 import admin, agents, analytics, auth, evaluation, knowledge, memory, models, observability, tools, workflows
+from app.api.v1 import (
+    admin,
+    agents,
+    analytics,
+    auth,
+    budgets,
+    evaluation,
+    knowledge,
+    memory,
+    models,
+    observability,
+    tools,
+    workflows,
+)
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.events import TERMINAL, bus
@@ -126,7 +139,7 @@ async def on_crash(_: Request, exc: Exception) -> JSONResponse:
 
 
 api = APIRouter(prefix="/api/v1")
-for module in (auth, agents, workflows, tools, models, knowledge, memory, analytics, evaluation, observability, admin):
+for module in (auth, budgets, agents, workflows, tools, models, knowledge, memory, analytics, evaluation, observability, admin):
     api.include_router(module.router)
 app.include_router(api)
 
@@ -171,7 +184,10 @@ async def ws_events(ws: WebSocket) -> None:
                        "eval": ("evaluation_runs", "evaluation.read"), "sql": ("sql_queries", "analytics.query")}[kind]
         p.require(perm)
         async with tenant_session(p.org_id) as db:  # RLS decides whether this tenant may watch the topic
-            if not await db.scalar(text(f"SELECT 1 FROM {table} WHERE id = CAST(:i AS uuid)"), {"i": str(uuid.UUID(ident))}):
+            # Only the person a run belongs to may watch it live: what it streams may come from documents only they can read.
+            owner = "created_by" if kind == "eval" else "user_id"
+            if not await db.scalar(text(f"SELECT 1 FROM {table} WHERE id = CAST(:i AS uuid) AND {owner} = CAST(:u AS uuid)"),
+                                   {"i": str(uuid.UUID(ident)), "u": p.user_id}):
                 await ws.close(4404)
                 return
     except (AppError, KeyError, ValueError, TimeoutError):

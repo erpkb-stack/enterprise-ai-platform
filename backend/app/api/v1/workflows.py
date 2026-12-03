@@ -8,13 +8,14 @@ from sqlalchemy import func, select
 
 from app.api.deps import CurrentUser, Db, dump
 from app.api.v1.agents import follow, sse
-from app.core.errors import NotFound
+from app.core.errors import NotFound, PermissionDenied
 from app.core.events import TERMINAL
 from app.core.responses import Page, ok, page_params, paged
 from app.database.models import AgentExecution, Approval, User, WorkflowDefinition, WorkflowExecution, WorkflowNode
 from app.database.session import tenant_session
 from app.orchestration import service
 from app.orchestration.definition import NODE_TYPES, REQUIRED, WorkflowDef, validate_definition
+from app.security import restricted
 from app.security.audit import audit
 
 router = APIRouter(tags=["Workflows"])
@@ -86,7 +87,7 @@ async def archive(wid: str, p: CurrentUser, db: Db) -> Any:
 
 @router.post("/workflows/{wid}/execute", status_code=202)
 async def execute(wid: str, body: ExecuteBody, p: CurrentUser, db: Db, idempotency_key: Annotated[str | None, Header()] = None) -> Any:
-    return ok(dump(await service.start(db, p, wid, body.input, idempotency_key)))
+    return ok(_shown(await service.start(db, p, wid, body.input, idempotency_key), p))
 
 
 @router.get("/workflow-executions")
@@ -97,7 +98,15 @@ async def executions(p: CurrentUser, db: Db, page: Page = Depends(page_params), 
         stmt = stmt.where(WorkflowExecution.workflow_id == workflow_id)
     total = await db.scalar(select(func.count()).select_from(stmt.subquery()))
     rows = (await db.execute(stmt.order_by(WorkflowExecution.created_at.desc()).offset(page.offset).limit(page.page_size))).all()
-    return paged([dump(r, "definition", "node_states", "output", workflow_name=n) for r, n in rows], total or 0, page)
+    return paged([_shown(r, p, "definition", "node_states", "output", workflow_name=n) for r, n in rows], total or 0, page)
+
+
+def _shown(row: WorkflowExecution, p: Any, *exclude: str, **extra: Any) -> dict[str, Any]:
+    d = dump(row, *exclude, **extra)
+    if not restricted.hidden(row, p):
+        return d
+    states = {k: {f: v.get(f) for f in ("status", "latency_ms", "started_at")} for k, v in (row.node_states or {}).items()}
+    return restricted.withhold(d, input={}, output={}, node_states=states, error=None, approvals=[])
 
 
 async def _exec(db: Any, p: Any, eid: str) -> WorkflowExecution:
@@ -114,14 +123,15 @@ async def execution(eid: str, p: CurrentUser, db: Db) -> Any:
     appr = (await db.scalars(select(Approval).where(Approval.workflow_execution_id == eid).order_by(Approval.created_at))).all()
     kids = (await db.scalars(select(AgentExecution).where(AgentExecution.workflow_execution_id == eid).order_by(AgentExecution.created_at))).all()
     wf = await db.get(WorkflowDefinition, row.workflow_id)
-    return ok(dump(row, workflow_name=wf.name, approvals=[dump(a) for a in appr],
-                   agent_executions=[dump(k, "state", "artifacts", "citations") for k in kids]))
+    return ok(_shown(row, p, workflow_name=wf.name, approvals=[dump(a) for a in appr],
+                     agent_executions=[restricted.execution(k, dump(k, "state", "artifacts", "citations"), p) for k in kids]))
 
 
 @router.get("/workflow-executions/{eid}/events")
 async def events(eid: str, p: CurrentUser, db: Db) -> Any:
     p.require("workflows.read")
-    await _exec(db, p, eid)
+    if (await _exec(db, p, eid)).user_id != p.user_id:
+        raise PermissionDenied("Only the person who started a run can watch it live")
 
     async def status() -> str:
         async with tenant_session(p.org_id) as s:
@@ -132,7 +142,7 @@ async def events(eid: str, p: CurrentUser, db: Db) -> Any:
 
 @router.post("/workflow-executions/{eid}/cancel")
 async def cancel(eid: str, p: CurrentUser, db: Db) -> Any:
-    return ok(dump(await service.request_cancel(db, p, eid), "definition"))
+    return ok(_shown(await service.request_cancel(db, p, eid), p, "definition"))
 
 
 @router.post("/workflow-executions/{eid}/resume", status_code=202)
@@ -148,7 +158,7 @@ async def resume(eid: str, p: CurrentUser, db: Db) -> Any:
     row.status, row.error, row.finished_at, row.cancel_requested = "queued", None, None, False
     await enqueue(db, p.org_id, "workflow.run", {"execution_id": eid}, user_id=row.user_id)
     await audit(db, p, "workflow.resume", "workflow_execution", eid)
-    return ok(dump(row, "definition"))
+    return ok(_shown(row, p, "definition"))
 
 
 @router.get("/approvals")
@@ -156,7 +166,14 @@ async def approvals(p: CurrentUser, db: Db, status: str = "pending") -> Any:
     p.require("workflows.read")
     rows = (await db.execute(select(Approval, User.email).outerjoin(User, User.id == Approval.requested_by)
                              .where(Approval.status == status).order_by(Approval.created_at.desc()).limit(100))).all()
-    return ok([dump(a, requester=e) for a, e in rows])
+    # Whoever decides must see what they are deciding on. Everyone else sees only that a restricted request exists.
+    sealed: set[str] = set()
+    if not p.has("approvals.decide"):
+        for model, col in ((AgentExecution, "agent_execution_id"), (WorkflowExecution, "workflow_execution_id")):
+            ids = [i for a, _ in rows if (i := getattr(a, col))]
+            hit = set((await db.scalars(select(model.id).where(model.id.in_(ids), model.restricted))).all()) if ids else set()
+            sealed |= {a.id for a, _ in rows if getattr(a, col) in hit and a.requested_by != p.user_id}
+    return ok([dump(a, requester=e) if a.id not in sealed else restricted.withhold(dump(a, requester=e), payload={}) for a, e in rows])
 
 
 @router.post("/approvals/{aid}/decide")

@@ -19,6 +19,7 @@ from app.database.models import (
 )
 from app.database.session import tenant_session
 from app.evaluations import judge, service
+from app.security import restricted
 from app.security.audit import audit
 from app.workers.queue import enqueue
 
@@ -153,6 +154,15 @@ async def compare_versions(body: VersionCompare, p: CurrentUser) -> Any:
     return ok({"baseline_run_id": base.id, "candidate_run_id": cand.id})
 
 
+def _shown(row: EvaluationRun, p: Any, **extra: Any) -> dict[str, Any]:
+    d = dump(row, **extra)
+    if not restricted.hidden(row, p, "created_by"):
+        return d
+    quoted = {**d["comparison"], "newly_failing": [{**f, "reasons": [], "baseline_output": restricted.NOTICE, "candidate_output": restricted.NOTICE}
+                                                   for f in d["comparison"].get("newly_failing", [])]} if d["comparison"] else {}
+    return restricted.withhold(d, comparison=quoted)
+
+
 @router.get("/runs")
 async def runs(p: CurrentUser, db: Db, page: Page = Depends(page_params), dataset_id: str = "") -> Any:
     p.require("evaluation.read")
@@ -163,7 +173,7 @@ async def runs(p: CurrentUser, db: Db, page: Page = Depends(page_params), datase
     rows = (await db.execute(stmt.order_by(EvaluationRun.created_at.desc()).offset(page.offset).limit(page.page_size))).all()
     done = dict((await db.execute(select(EvaluationResult.run_id, func.count()).where(
         EvaluationResult.run_id.in_([r.id for r, _, _ in rows])).group_by(EvaluationResult.run_id))).all()) if rows else {}
-    return paged([dump(r, dataset=n, kind=k, completed_cases=done.get(r.id, 0)) for r, n, k in rows], total or 0, page)
+    return paged([_shown(r, p, dataset=n, kind=k, completed_cases=done.get(r.id, 0)) for r, n, k in rows], total or 0, page)
 
 
 @router.get("/runs/{rid}")
@@ -178,7 +188,10 @@ async def run(rid: str, p: CurrentUser, db: Db) -> Any:
                             .where(EvaluationResult.run_id == rid).order_by(EvaluationCase.ordinal))).all()
     ratings = {f.result_id: f.rating for f in (await db.scalars(select(HumanFeedback).where(
         HumanFeedback.result_id.in_([r.id for r, _, _ in res])))).all()} if res else {}
-    return ok(dump(row, dataset=ds.name, kind=ds.kind, results=[dump(r, input=i, expected=e, human_rating=ratings.get(r.id)) for r, i, e in res]))
+    results = [dump(r, input=i, expected=e, human_rating=ratings.get(r.id)) for r, i, e in res]
+    if restricted.hidden(row, p, "created_by"):  # scores stay visible; what was said does not
+        results = [restricted.withhold(r, output=restricted.NOTICE, failure_reasons=[]) for r in results]
+    return ok(_shown(row, p, dataset=ds.name, kind=ds.kind, results=results))
 
 
 @router.post("/compare")

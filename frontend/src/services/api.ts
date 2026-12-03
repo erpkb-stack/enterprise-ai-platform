@@ -34,7 +34,7 @@ async function raw(method: string, path: string, body?: unknown, headers: Record
     headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body && !form ? { "Content-Type": "application/json" } : {}), ...headers },
     body: form ? body : body === undefined ? undefined : JSON.stringify(body),
   });
-  if (res.status === 401 && retry && !path.startsWith("/auth/login") && (await renew())) return raw(method, path, body, headers, false);
+  if (res.status === 401 && retry && !/^\/auth\/(login|mfa\/(verify|enroll)|password|invitations)/.test(path) && (await renew())) return raw(method, path, body, headers, false);
   if (!res.ok) {
     const j = await res.json().catch(() => null);
     throw new ApiError(j?.error?.code ?? "network", j?.error?.message ?? "The server did not respond", j?.error?.details ?? {}, res.status, j?.meta?.request_id);
@@ -48,7 +48,7 @@ export const api = {
   put: <T>(path: string, body?: unknown) => json<T>(raw("PUT", path, body)),
   patch: <T>(path: string, body?: unknown) => json<T>(raw("PATCH", path, body)),
   del: <T>(path: string) => json<T>(raw("DELETE", path)),
-  upload: <T>(path: string, file: File) => { const f = new FormData(); f.append("file", file); return json<T>(raw("POST", path, f)); },
+  upload: <T>(path: string, file: File, fields: Record<string, string> = {}) => { const f = new FormData(); f.append("file", file); Object.entries(fields).forEach(([k, v]) => f.append(k, v)); return json<T>(raw("POST", path, f)); },
 };
 
 export interface StreamEvent { type: string; [k: string]: any }

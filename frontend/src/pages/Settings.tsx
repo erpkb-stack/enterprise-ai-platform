@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Badge, Button, Chips, Code, Field, Input, Loading, Modal, Page, Pager, Section, Status, Table, Tabs, Toggle } from "@/components/ui";
+import { Badge, Button, Chips, Code, Field, Input, Loading, Modal, Page, Pager, Section, Select, Status, Table, Tabs, Toggle } from "@/components/ui";
+import Security from "@/features/Security";
 import { useAction, useCan, useGet } from "@/hooks";
 import { ago, title, when } from "@/lib/utils";
 import { api } from "@/services/api";
@@ -9,12 +10,12 @@ export default function Settings() {
   const manage = can("platform.manage");
   const [tab, setTab] = useState("general");
   const { value: s } = useGet<any>("/settings");
-  const items = [["general", "General"], ["keys", "API keys"], ...(manage ? [["secrets", "Secrets"], ["webhooks", "Webhooks"]] : []), ...(can("audit.read") ? [["audit", "Audit trail"]] : [])].map(([value, label]) => ({ value, label }));
+  const items = [["general", "General"], ["security", "Security"], ["keys", "API keys"], ...(manage ? [["secrets", "Secrets"], ["webhooks", "Webhooks"]] : []), ...(can("audit.read") ? [["audit", "Audit trail"]] : [])].map(([value, label]) => ({ value, label }));
   if (!s) return <Loading />;
   return (
     <Page title="Settings" lede={`${s.organization.name}, ${s.organization.slug}`}>
       <Tabs value={tab} onChange={setTab} items={items} />
-      {tab === "general" && <General s={s} manage={manage} />}{tab === "keys" && <Keys />}{tab === "secrets" && <Secrets />}{tab === "webhooks" && <Webhooks events={s.webhook_events} />}{tab === "audit" && <Audit />}
+      {tab === "general" && <General s={s} manage={manage} />}{tab === "security" && <Security />}{tab === "keys" && <Keys />}{tab === "secrets" && <Secrets />}{tab === "webhooks" && <Webhooks events={s.webhook_events} />}{tab === "audit" && <Audit />}
     </Page>
   );
 }
@@ -24,8 +25,8 @@ function General({ s, manage }: { s: any; manage: boolean }) {
   const save = useAction((b: any) => api.patch("/settings", b), { refresh: ["/settings"], done: "Saved" });
   return (
     <fieldset disabled={!manage} className="grid gap-4 lg:grid-cols-2">
-      <Section title="Safety"><Toggle disabled={!manage} label="Redact personal data in agent answers" checked={s.settings.pii_redaction} onChange={(v) => save.mutate({ pii_redaction: v })} /><Toggle disabled={!manage} label="Block requests that look like prompt injection" hint="Off means they are flagged and still answered within the caller's rights" checked={s.settings.block_on_injection} onChange={(v) => save.mutate({ block_on_injection: v })} /></Section>
-      <Section title="Integrations"><ul className="space-y-2.5">{Object.entries<any>(s.integrations).map(([k, v]) => <li key={k} className="flex items-start justify-between gap-4"><div><div>{{ oidc: "Single sign-on (OIDC)", object_storage: "Object storage", otlp: "OpenTelemetry export" }[k] ?? title(k)}</div><div className="text-xs text-ink-3">{v.active ? `Using ${v.active.toLowerCase()}. ` : ""}{v.configured ? "" : v.how}</div></div>{v.configured ? <Badge tone="good">Configured</Badge> : <Badge>Not configured</Badge>}</li>)}</ul></Section>
+      <Section title="Safety"><Toggle disabled={!manage} label="Redact personal data in agent answers" checked={s.settings.pii_redaction} onChange={(v) => save.mutate({ pii_redaction: v })} /><Toggle disabled={!manage} label="Block requests that look like prompt injection" hint="Off means they are flagged and still answered within the caller's rights" checked={s.settings.block_on_injection} onChange={(v) => save.mutate({ block_on_injection: v })} /><Field label="Require two-step sign-in for" className="mt-3" hint="Sessions without it end at their next refresh. Single sign-on accounts follow your identity provider."><Select className="w-full" value={s.settings.require_mfa ?? "off"} onChange={(e) => save.mutate({ require_mfa: e.target.value })}><option value="off">Nobody</option><option value="administrators">People who manage users or the platform</option><option value="everyone">Everyone</option></Select></Field></Section>
+      <Section title="Integrations"><ul className="space-y-2.5">{Object.entries<any>(s.integrations).map(([k, v]) => <li key={k} className="flex items-start justify-between gap-4"><div><div>{{ oidc: "Single sign-on (OIDC)", object_storage: "Object storage", email: "Email", otlp: "OpenTelemetry export" }[k] ?? title(k)}</div><div className="text-xs text-ink-3">{v.active ? `Using ${v.active.toLowerCase()}. ` : ""}{v.configured ? "" : v.how}</div></div>{v.configured ? <Badge tone="good">Configured</Badge> : <Badge>Not configured</Badge>}</li>)}</ul></Section>
       <Section title="Data retention" note="Days before records are removed"><div className="grid grid-cols-2 gap-3">{Object.entries(ret).filter(([k]) => k !== "audit_events").map(([k, v]) => <Field key={k} label={k === "sql_queries" ? "SQL queries" : title(k)}><Input type="number" min={1} value={v} onChange={(e) => setRet({ ...ret, [k]: +e.target.value })} /></Field>)}</div><p className="mt-2 text-xs text-ink-3">Audit events are kept as an unbroken chain and are not removed automatically.</p><Button className="mt-3" onClick={() => save.mutate({ retention_days: ret })}>Save retention</Button></Section>
       <Section title="Authorized web sources" note="Hosts the web connector may read"><Input value={hosts} placeholder="docs.example.com, wiki.example.com" onChange={(e) => setHosts(e.target.value)} /><Button className="mt-3" onClick={() => save.mutate({ web_connector_hosts: hosts.split(",").map((h: string) => h.trim()).filter(Boolean) })}>Save sources</Button></Section>
     </fieldset>

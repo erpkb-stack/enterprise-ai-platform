@@ -15,6 +15,8 @@ from sqlalchemy.exc import IntegrityError
 
 from app.agents.schemas import AgentConfig
 from app.agents.service import config_of, get_agent, get_version
+from app.budgets import service as budgets
+from app.core.context import agent_id_var
 from app.core.errors import (
     AppError,
     ApprovalRequired,
@@ -22,6 +24,7 @@ from app.core.errors import (
     Conflict,
     NotFound,
     OperationTimeout,
+    PermissionDenied,
     PolicyViolation,
     RateLimited,
 )
@@ -51,7 +54,7 @@ from app.retrieval import service as retrieval
 from app.retrieval.chunking import count_tokens
 from app.routing import task_router
 from app.routing.model_policy import TaskProfile
-from app.security import injection
+from app.security import injection, restricted
 from app.security.audit import audit
 from app.security.pii import redact
 from app.security.principal import Principal
@@ -74,8 +77,8 @@ async def start(p: Principal, agent_ref: str, text: str, *, version: int | None 
             found = await db.scalar(select(AgentExecution).where(AgentExecution.organization_id == p.org_id,
                                                                  AgentExecution.idempotency_key == idempotency_key))
             if found:
-                if found.agent_id != agent.id:
-                    raise Conflict("This idempotency key was used for a different agent")
+                if found.agent_id != agent.id or found.user_id != p.user_id:
+                    raise Conflict("This idempotency key was used for a different request")
                 return found, False
         if version is None and environment:
             version = await db.scalar(select(AgentDeployment.version).where(AgentDeployment.agent_id == agent.id,
@@ -84,6 +87,7 @@ async def start(p: Principal, agent_ref: str, text: str, *, version: int | None 
                 raise NotFound(f"This agent is not published to {environment}")
         v = await get_version(db, agent, version)
         cfg = config_of(v)
+        await budgets.assert_open(p.org_id, p.user_id, agent.id)
         active = await db.scalar(select(func.count()).select_from(AgentExecution).where(
             AgentExecution.agent_id == agent.id, AgentExecution.status.in_(["queued", "running"])))
         if (active or 0) >= cfg.execution_config.max_concurrent:
@@ -111,7 +115,9 @@ async def get_execution(p: Principal, execution_id: str) -> AgentExecution:
                                                            AgentExecution.id == execution_id))
         if not row:
             raise NotFound("Execution not found")
-        return row
+    if row.restricted:
+        await restricted.inherit(p.org_id, p.user_id)
+    return row
 
 
 def recover_tool_call(text: str, offered: set[str]) -> ToolCall | None:
@@ -188,7 +194,7 @@ class _Run:
             text = redact(text).text
         tools = await self.load_tools()
         self.allow = {t.name for t in tools}
-        async with tenant_session(p.org_id) as db:
+        async with tenant_session(p.org_id, p.user_id) as db:
             kb_rows = (await db.execute(select(KnowledgeBase.id, KnowledgeBase.name).where(
                 KnowledgeBase.organization_id == p.org_id))).all()
         wanted = cfg.context_config.knowledge_bases
@@ -215,6 +221,8 @@ class _Run:
         if cfg.memory_config.enabled and cfg.memory_config.recall_limit and p.has("memory.read"):
             recalled = await memory.search(p, text, types=cfg.memory_config.recall_types, agent_id=self.agent.id,
                                            conversation_id=self.row.conversation_id, limit=cfg.memory_config.recall_limit)
+            if any((m.get("provenance") or {}).get("restricted") for m in recalled):
+                await restricted.mark(p.org_id, p.user_id)
             if recalled:
                 system.append("Relevant memory:\n" + injection.wrap_untrusted(
                     "memory", "\n".join(f"- ({m['type']}) {m['content'][:300]}" for m in recalled)))
@@ -255,7 +263,7 @@ class _Run:
         self.round, self.pending = s["round"], [ToolCall(**c) for c in s["pending"]]
         self.specs, self.allow = [ToolSpec(**x) for x in s["specs"]], set(s["allow"])
         self.hits = [retrieval.Hit(h["chunk_id"], h["document_id"], h["title"], h["heading"], h["content"], h["score"], h["page"],
-                                   h["source_uri"], h["ranks"], h["context"]) for h in s["hits"]]
+                                   h["source_uri"], h["ranks"], h["context"], restricted=h.get("restricted", False)) for h in s["hits"]]
 
     async def run_tool(self, call: ToolCall, approved: bool) -> None:
         await self.emit("tool_start", tool=call.name, arguments=call.arguments)
@@ -277,7 +285,8 @@ class _Run:
         for a in res.artifacts:
             if a["type"] == "sources" and not self.hits:
                 self.hits = [retrieval.Hit(h["chunk_id"], h["document_id"], h["title"], h["heading"], h["content"], h["score"],
-                                           h["page"], h["source_uri"], h["ranks"], h["context"]) for h in a["items"]]
+                                           h["page"], h["source_uri"], h["ranks"], h["context"],
+                                           restricted=h.get("restricted", False)) for h in a["items"]]
         if res.flags:
             self.flags += [f"tool:{call.name}:{f}" for f in res.flags]
         body = res.text if len(res.text) <= TOOL_CONTEXT_CHARS else res.text[:TOOL_CONTEXT_CHARS] + "…"
@@ -349,11 +358,25 @@ async def run(p: Principal, execution_id: str) -> AgentExecution:
         if not row:
             raise NotFound("Execution not found")
         if row.status in ("completed", "failed", "cancelled"):
+            if row.restricted:
+                await restricted.inherit(org, p.user_id)
             return row
         agent = await db.get(Agent, row.agent_id)
         cfg = config_of(await get_version(db, agent, row.version))
         settings = (await db.get(Organization, org)).settings
         row.status = "running"
+        conv = await db.get(Conversation, row.conversation_id) if row.conversation_id else None
+        tainted = row.restricted or bool(conv and conv.restricted)
+    agent_token = agent_id_var.set(agent.id)
+    try:
+        with restricted.frame(("agent_executions", row.id), ("conversations", row.conversation_id), tainted=tainted):
+            return await _run(p, row, agent, cfg, settings)
+    finally:
+        agent_id_var.reset(agent_token)
+
+
+async def _run(p: Principal, row: AgentExecution, agent: Agent, cfg: AgentConfig, settings: dict[str, Any]) -> AgentExecution:
+    org = p.org_id
     state = _Run(p, row, agent, cfg, settings)
     started = time.perf_counter()
     status, error, output = "completed", None, None
@@ -363,11 +386,14 @@ async def run(p: Principal, execution_id: str) -> AgentExecution:
         trace_id = current_trace_id()
         async with tenant_session(org) as db:
             await db.execute(update(AgentExecution).where(AgentExecution.id == row.id).values(trace_id=trace_id))
+        await restricted.carry(org, p.user_id)
         await state.emit("started", trace_id=trace_id, agent=agent.slug)
         try:
             async with asyncio.timeout(cfg.execution_config.timeout_s):
                 if row.state and row.state.get("messages"):
                     state.restore(row.state)
+                    if not await retrieval.still_readable(p, state.hits):
+                        raise PermissionDenied("You can no longer read a document this run was using")
                     if rejected := row.state.get("rejected_call"):
                         call = next(c for c in state.pending if c.id == rejected)
                         state.pending.remove(call)
@@ -442,7 +468,7 @@ async def run(p: Principal, execution_id: str) -> AgentExecution:
             try:
                 await memory.create(p, "episodic", f"Asked: {row.input[:400]}\nAnswered: {(output or '')[:600]}", agent_id=agent.id,
                                     conversation_id=row.conversation_id,
-                                    provenance={"source": "execution", "execution_id": row.id})
+                                    provenance={"source": "execution", "execution_id": row.id, "restricted": restricted.active()})
             except AppError:
                 log.warning("episode not stored")
         await state.emit(status, output=output, error=error.message if error else None)

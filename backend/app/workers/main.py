@@ -10,12 +10,16 @@ from typing import Any
 from sqlalchemy import delete, select, text
 
 from app.core.config import get_settings
+from app.core.context import agent_id_var, user_id_var
 from app.core.errors import AppError
 from app.core.logging import configure_logging, get_logger, org_id_var
 from app.core.plugins import load_plugins
 from app.database.models import (
     Approval,
     AuditEvent,
+    AuthToken,
+    BudgetReservation,
+    EmailMessage,
     Job,
     MemoryRecord,
     Organization,
@@ -100,9 +104,22 @@ async def webhook_deliver(job: Job) -> None:
     await deliver(job.organization_id, job.payload["delivery_id"])
 
 
+async def budget_alert(job: Job) -> None:
+    from app.budgets.service import alert
+
+    await alert(job.organization_id, job.payload["budget_id"], job.payload["percent"], job.payload["period_start"])
+
+
+async def email_send(job: Job) -> None:
+    from app.core.mail import send
+
+    await send(job.organization_id, job.payload["message_id"], final=job.attempts >= job.max_attempts)
+
+
 HANDLERS: dict[str, Callable[[Job], Awaitable[None]]] = {
     "agent.run": agent_run, "workflow.run": workflow_run, "workflow.resume": workflow_resume, "document.ingest": document_ingest,
-    "analytics.run": analytics_run, "eval.run": eval_run, "eval.run_pair": eval_pair, "webhook.deliver": webhook_deliver}
+    "analytics.run": analytics_run, "eval.run": eval_run, "eval.run_pair": eval_pair, "webhook.deliver": webhook_deliver,
+    "budget.alert": budget_alert, "email.send": email_send}
 
 
 async def _mark_failed(job: Job, message: str) -> None:
@@ -129,6 +146,8 @@ async def _mark_failed(job: Job, message: str) -> None:
 
 async def process(job: Job) -> None:
     org_id_var.set(job.organization_id)
+    user_id_var.set(job.user_id)
+    agent_id_var.set(None)
 
     async def beat() -> None:
         while True:
@@ -170,6 +189,9 @@ async def retention_sweep() -> None:
                                                          model.created_at < text(f"now() - interval '{int(d)} days'")))
             await db.execute(delete(MemoryRecord).where(MemoryRecord.organization_id == org_id,
                                                         MemoryRecord.expires_at < text("now()")))
+        await db.execute(delete(AuthToken).where(AuthToken.expires_at < text("now() - interval '30 days'")))
+        await db.execute(delete(BudgetReservation).where(BudgetReservation.expires_at < text("now()")))
+        await db.execute(delete(EmailMessage).where(EmailMessage.created_at < text("now() - interval '90 days'")))
         await db.execute(delete(Job).where(Job.status == "done", Job.finished_at < text("now() - interval '7 days'")))
 
 

@@ -6,6 +6,7 @@ from typing import Any
 
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
     Computed,
@@ -136,6 +137,73 @@ class RefreshToken(OrgMixin, Base):
     expires_at: Mapped[datetime]
     used_at: Mapped[datetime | None]
     revoked_at: Mapped[datetime | None]
+    auth_level: Mapped[str] = mapped_column(default="password", server_default="password")  # password | mfa | sso
+
+
+class UserMfa(OrgMixin, Base):
+    """Kept apart from users so that no listing of users can ever carry it."""
+
+    __tablename__ = "user_mfa"
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), unique=True)
+    secret_ciphertext: Mapped[str] = mapped_column(Text)
+    enabled_at: Mapped[datetime | None]
+    last_step: Mapped[int] = mapped_column(BigInteger, default=0)  # a code works once
+    failures: Mapped[int] = mapped_column(default=0)
+    locked_until: Mapped[datetime | None]
+
+
+class MfaRecoveryCode(OrgMixin, Base):
+    __tablename__ = "mfa_recovery_codes"
+    user_id: Mapped[str] = fk("users.id")
+    code_hash: Mapped[str] = mapped_column(unique=True)
+    used_at: Mapped[datetime | None]
+
+
+class AuthToken(OrgMixin, Base):
+    """Single-use links and challenges. Only the hash is stored."""
+
+    __tablename__ = "auth_tokens"
+    purpose: Mapped[str]  # invite | password_reset | mfa_challenge | mfa_enroll
+    token_hash: Mapped[str] = mapped_column(unique=True)
+    user_id: Mapped[str | None] = fk("users.id")
+    email: Mapped[str] = mapped_column(default="")
+    data: Mapped[dict[str, Any]] = j()
+    created_by: Mapped[str | None] = mapped_column(UUID(as_uuid=False))
+    expires_at: Mapped[datetime]
+    used_at: Mapped[datetime | None]
+
+
+class EmailMessage(OrgMixin, Base):
+    __tablename__ = "email_messages"
+    to_address: Mapped[str]
+    kind: Mapped[str]
+    subject: Mapped[str]
+    body_ciphertext: Mapped[str | None] = mapped_column(Text)  # links are secrets; erased once sent
+    status: Mapped[str] = mapped_column(default="queued")  # queued | sent | failed
+    error: Mapped[str | None] = mapped_column(Text)
+    sent_at: Mapped[datetime | None]
+
+
+class AccessGrant(OrgMixin, Base):
+    __tablename__ = "access_grants"
+    __table_args__ = (
+        UniqueConstraint("resource_type", "resource_id", "subject_type", "subject_id"),
+        Index("ix_access_grants_resource", "resource_id"),
+    )
+    resource_type: Mapped[str]  # knowledge_base | document
+    resource_id: Mapped[str] = mapped_column(UUID(as_uuid=False))
+    subject_type: Mapped[str]  # user | team | role
+    subject_id: Mapped[str] = mapped_column(UUID(as_uuid=False))
+    granted_by: Mapped[str | None] = mapped_column(UUID(as_uuid=False))
+
+
+class RestrictedTrace(OrgMixin, Base):
+    """Work that touched a restricted document. Its details are shown only to the person it ran for."""
+
+    __tablename__ = "restricted_traces"
+    __table_args__ = (UniqueConstraint("organization_id", "trace_id"),)
+    trace_id: Mapped[str]
+    user_id: Mapped[str | None] = mapped_column(UUID(as_uuid=False))
 
 
 class Secret(OrgMixin, Base):
@@ -185,6 +253,9 @@ class ModelRequest(OrgMixin, Base):
     model_name: Mapped[str]
     purpose: Mapped[str] = mapped_column(default="chat")
     execution_id: Mapped[str | None] = mapped_column(UUID(as_uuid=False), index=True)
+    user_id: Mapped[str | None] = mapped_column(UUID(as_uuid=False), index=True)
+    agent_id: Mapped[str | None] = mapped_column(UUID(as_uuid=False), index=True)
+    estimated: Mapped[bool] = mapped_column(default=False, server_default=text("false"))  # provider reported no usage
     trace_id: Mapped[str | None] = mapped_column(index=True)
     status: Mapped[str]
     error_code: Mapped[str | None]
@@ -324,6 +395,7 @@ class AgentExecution(OrgMixin, Base):
     error: Mapped[str | None] = mapped_column(Text)
     trace_id: Mapped[str | None] = mapped_column(index=True)
     finished_at: Mapped[datetime | None]
+    restricted: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
 
 
 class Conversation(OrgMixin, Base):
@@ -331,6 +403,7 @@ class Conversation(OrgMixin, Base):
     agent_id: Mapped[str | None] = fk("agents.id")
     user_id: Mapped[str] = fk("users.id")
     title: Mapped[str] = mapped_column(default="New conversation")
+    restricted: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
 
 
 class Message(OrgMixin, Base):
@@ -390,6 +463,7 @@ class WorkflowExecution(OrgMixin, Base):
     latency_ms: Mapped[float | None]
     trace_id: Mapped[str | None] = mapped_column(index=True)
     finished_at: Mapped[datetime | None]
+    restricted: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
 
 
 class Approval(OrgMixin, Base):
@@ -414,6 +488,8 @@ class KnowledgeBase(OrgMixin, Base):
     name: Mapped[str]
     description: Mapped[str] = mapped_column(default="")
     team_id: Mapped[str | None] = fk("teams.id", "SET NULL")
+    created_by: Mapped[str | None] = mapped_column(UUID(as_uuid=False))
+    visibility: Mapped[str] = mapped_column(default="organization", server_default="organization")  # | restricted
     pipeline: Mapped[dict[str, Any]] = j()
 
 
@@ -432,6 +508,7 @@ class Document(OrgMixin, Base):
     meta: Mapped[dict[str, Any]] = j()
     chunk_count: Mapped[int] = mapped_column(default=0)
     uploaded_by: Mapped[str | None] = fk("users.id", "SET NULL")
+    visibility: Mapped[str] = mapped_column(default="inherit", server_default="inherit")  # | restricted
 
 
 class DocumentChunk(OrgMixin, Base):
@@ -558,6 +635,7 @@ class EvaluationRun(OrgMixin, Base):
     error: Mapped[str | None] = mapped_column(Text)
     created_by: Mapped[str | None] = fk("users.id", "SET NULL")
     finished_at: Mapped[datetime | None]
+    restricted: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
 
 
 class EvaluationResult(OrgMixin, Base):
@@ -623,6 +701,46 @@ class UsageMetric(OrgMixin, Base):
     output_tokens: Mapped[int] = mapped_column(default=0)
     cost_usd: Mapped[float] = mapped_column(default=0)
     unpriced_requests: Mapped[int] = mapped_column(default=0)
+
+
+class Budget(OrgMixin, Base):
+    __tablename__ = "budgets"
+    __table_args__ = (UniqueConstraint("organization_id", "name"),)
+    name: Mapped[str]
+    scope: Mapped[str]  # organization | team | user | agent
+    scope_id: Mapped[str | None] = mapped_column(UUID(as_uuid=False), index=True)
+    period: Mapped[str] = mapped_column(default="month")  # day | month, UTC
+    limit_usd: Mapped[float | None]
+    limit_tokens: Mapped[int | None] = mapped_column(BigInteger)
+    mode: Mapped[str] = mapped_column(default="block")  # block | warn
+    warn_percent: Mapped[int] = mapped_column(default=80)
+    unpriced: Mapped[str] = mapped_column(default="allow")  # allow | block models without a price
+    enabled: Mapped[bool] = mapped_column(default=True)
+    created_by: Mapped[str | None] = mapped_column(UUID(as_uuid=False))
+
+
+class BudgetUsage(OrgMixin, Base):
+    __tablename__ = "budget_usage"
+    __table_args__ = (UniqueConstraint("budget_id", "period_start"),)
+    budget_id: Mapped[str] = fk("budgets.id")
+    period_start: Mapped[date] = mapped_column(Date)
+    cost_usd: Mapped[float] = mapped_column(default=0)
+    tokens: Mapped[int] = mapped_column(BigInteger, default=0)
+    requests: Mapped[int] = mapped_column(default=0)
+    unpriced_requests: Mapped[int] = mapped_column(default=0)
+    blocked_requests: Mapped[int] = mapped_column(default=0)
+    alerted_percent: Mapped[int] = mapped_column(default=0)
+
+
+class BudgetReservation(OrgMixin, Base):
+    """Spend in flight. Counted against the limit so that simultaneous calls cannot overshoot it."""
+
+    __tablename__ = "budget_reservations"
+    budget_id: Mapped[str] = fk("budgets.id")
+    period_start: Mapped[date] = mapped_column(Date)
+    cost_usd: Mapped[float] = mapped_column(default=0)
+    tokens: Mapped[int] = mapped_column(BigInteger, default=0)
+    expires_at: Mapped[datetime]
 
 
 class TraceSpan(OrgMixin, Base):

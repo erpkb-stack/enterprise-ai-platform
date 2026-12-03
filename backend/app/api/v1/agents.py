@@ -13,7 +13,7 @@ from sqlalchemy import func, select
 from app.agents import runtime, service
 from app.agents.schemas import AgentCreate, AgentUpdate, ExecuteRequest
 from app.api.deps import CurrentUser, Db, dump
-from app.core.errors import NotFound
+from app.core.errors import NotFound, PermissionDenied
 from app.core.events import TERMINAL, bus
 from app.core.responses import Page, ok, page_params, paged
 from app.database.models import (
@@ -31,6 +31,7 @@ from app.database.models import (
 )
 from app.database.session import tenant_session
 from app.routing import task_router
+from app.security import restricted
 from app.security.audit import audit
 from app.security.principal import Principal
 from app.workers.queue import enqueue
@@ -181,6 +182,14 @@ async def execute(ref: str, body: ExecuteRequest, p: CurrentUser, response: Resp
     return ok(dump(row, "state"))
 
 
+async def _watchable(p: Principal, execution_id: str) -> AgentExecution:
+    row = await runtime.get_execution(p, execution_id)
+    if row.user_id != p.user_id:
+        # A run can reach a restricted document at any moment, after which every event may quote it.
+        raise PermissionDenied("Only the person who started a run can watch it live")
+    return row
+
+
 def sse(gen: AsyncIterator[dict[str, Any]]) -> StreamingResponse:
     async def body() -> AsyncIterator[str]:
         async for ev in gen:
@@ -227,7 +236,7 @@ async def executions(p: CurrentUser, db: Db, page: Page = Depends(page_params), 
         stmt = stmt.where(AgentExecution.status == status)
     total = await db.scalar(select(func.count()).select_from(stmt.subquery()))
     rows = (await db.execute(stmt.order_by(AgentExecution.created_at.desc()).offset(page.offset).limit(page.page_size))).all()
-    return paged([dump(r, "state", "artifacts", "citations", "overrides", agent_name=n, agent_slug=s) for r, n, s in rows], total or 0, page)
+    return paged([restricted.execution(r, dump(r, "state", "artifacts", "citations", "overrides", agent_name=n, agent_slug=s), p) for r, n, s in rows], total or 0, page)
 
 
 @router.get("/executions/{execution_id}")
@@ -239,20 +248,21 @@ async def execution(execution_id: str, p: CurrentUser, db: Db) -> Any:
     models = (await db.scalars(select(ModelRequest).where(ModelRequest.execution_id == row.id).order_by(ModelRequest.created_at))).all()
     appr = (await db.scalars(select(Approval).where(Approval.agent_execution_id == row.id).order_by(Approval.created_at))).all()
     fb = (await db.scalars(select(HumanFeedback).where(HumanFeedback.execution_id == row.id))).all()
-    return ok(dump(row, "state", agent_name=agent.name, agent_slug=agent.slug, tool_executions=[dump(t) for t in tools],
-                   model_requests=[dump(m) for m in models], approvals=[dump(a) for a in appr], feedback=[dump(f) for f in fb]))
+    return ok(restricted.execution(row, dump(row, "state", agent_name=agent.name, agent_slug=agent.slug, tool_executions=[dump(t) for t in tools],
+                   model_requests=[dump(m) for m in models], approvals=[dump(a) for a in appr], feedback=[dump(f) for f in fb]), p))
 
 
 @router.get("/executions/{execution_id}/events")
 async def execution_events(execution_id: str, p: CurrentUser) -> Any:
     p.require("agents.read")
-    row = await runtime.get_execution(p, execution_id)
+    row = await _watchable(p, execution_id)
     return sse(follow(f"exec:{row.id}", TERMINAL, lambda: _status(p, row.id)))
 
 
 @router.post("/executions/{execution_id}/cancel")
 async def cancel(execution_id: str, p: CurrentUser) -> Any:
-    return ok(dump(await runtime.cancel(p, execution_id), "state"))
+    row = await runtime.cancel(p, execution_id)
+    return ok(restricted.execution(row, dump(row, "state"), p))
 
 
 @router.post("/executions/{execution_id}/feedback", status_code=201)

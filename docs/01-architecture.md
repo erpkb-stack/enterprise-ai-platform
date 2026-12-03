@@ -121,6 +121,15 @@ completed step. Each node has timeout, retries with backoff, and `on_error: fail
 - **Identity**: Argon2 passwords, 15-minute access JWT, rotating refresh tokens, API keys (SHA-256 at rest), OIDC code + PKCE.
 - **Authorization**: permission codes on roles; agents additionally carry an allow-list. Effective rights are the *intersection*
   of caller and agent — an agent cannot lend a caller rights they lack.
+- **Two-step sign-in**: TOTP (RFC 6238) with replay protection, lockout that spans challenges, single-use recovery codes, and an organization policy.
+  A session carries how it was proven (`password`, `mfa`, `sso`); tightening the policy ends weaker sessions at their next refresh.
+- **Links** (invitation, reset): single use, hashed at rest, carried in URL fragments so they never reach a server log. Emails are encrypted in the
+  outbox and erased once sent. Issuing one for someone requires holding every permission they hold.
+- **Documents**: a base or a document can be limited to people, teams and roles. The rule is stated twice, in the query and as a restrictive RLS policy
+  keyed on `app.user_id`; either alone is sufficient. `knowledge.admin` manages access without reading; self-grants are audited.
+- **Derived content**: a run that touches a restricted document flags itself, its parents, its conversation and its trace (`security/restricted.py`).
+  Flagged output, traces, tool results and evaluation answers are shown only to the person the run was for, and cannot become shared memory.
+- **Spend**: each model call reserves its worst case under a lock on the budget, then settles what it used in the transaction that records the call.
 - **Isolation**: the API connects as `eiaop_app` (no BYPASSRLS); each transaction sets `app.org_id`; policies cover every tenant table.
 - **Tools**: permission → JSON schema → risk/approval → timeout → size cap → injection scan → audit.
 - **SQL**: AST allow-list, single SELECT, sensitive-column lineage, cost ceiling, row cap, timeout, read-only role, read-only transaction.

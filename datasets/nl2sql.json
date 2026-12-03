@@ -1,8 +1,368 @@
-{"name": "Natural language to SQL", "kind": "sql", "description": "Execution accuracy against reference queries.", "config": {},
+{
+ "name": "Natural language to SQL",
+ "kind": "sql",
+ "description": "Execution accuracy against reference queries: same rows and values, in any order and with any column names. Groups: example (also shown to the model as a verified query), original (the first five), lookup, definition (governed business terms), time, ranking.",
+ "config": {},
  "cases": [
-  {"input": "Show the top 10 products by revenue for the previous quarter.", "expected": {"sql": "SELECT p.name, SUM(oi.quantity * oi.unit_price * (1 - oi.discount)) FROM orders o JOIN order_items oi ON oi.order_id = o.order_id JOIN products p ON p.product_id = oi.product_id WHERE o.status = 'completed' AND o.order_date >= date_trunc('quarter', CURRENT_DATE) - INTERVAL '3 months' AND o.order_date < date_trunc('quarter', CURRENT_DATE) GROUP BY 1 ORDER BY 2 DESC LIMIT 10"}},
-  {"input": "How many customers are in each region?", "expected": {"sql": "SELECT region, COUNT(*) FROM customers GROUP BY region"}},
-  {"input": "How many cancelled orders are there by channel?", "expected": {"sql": "SELECT channel, COUNT(*) FROM orders WHERE status = 'cancelled' GROUP BY channel"}},
-  {"input": "What is total revenue by product category?", "expected": {"sql": "SELECT p.category, SUM(oi.quantity * oi.unit_price * (1 - oi.discount)) FROM orders o JOIN order_items oi ON oi.order_id = o.order_id JOIN products p ON p.product_id = oi.product_id WHERE o.status = 'completed' GROUP BY 1"}},
-  {"input": "How many products are in each category?", "expected": {"sql": "SELECT category, COUNT(*) FROM products GROUP BY category"}}
- ]}
+  {
+   "input": "Show the top 10 products by revenue for the previous quarter.",
+   "expected": {
+    "sql": "SELECT p.name, SUM(oi.quantity * oi.unit_price * (1 - oi.discount)) FROM orders o JOIN order_items oi ON oi.order_id = o.order_id JOIN products p ON p.product_id = oi.product_id WHERE o.status = 'completed' AND o.order_date >= date_trunc('quarter', CURRENT_DATE) - INTERVAL '3 months' AND o.order_date < date_trunc('quarter', CURRENT_DATE) GROUP BY 1 ORDER BY 2 DESC LIMIT 10"
+   },
+   "tags": [
+    "example"
+   ]
+  },
+  {
+   "input": "How many customers are in each region?",
+   "expected": {
+    "sql": "SELECT region, COUNT(*) FROM customers GROUP BY region"
+   },
+   "tags": [
+    "original"
+   ]
+  },
+  {
+   "input": "How many cancelled orders are there by channel?",
+   "expected": {
+    "sql": "SELECT channel, COUNT(*) FROM orders WHERE status = 'cancelled' GROUP BY channel"
+   },
+   "tags": [
+    "original"
+   ]
+  },
+  {
+   "input": "What is total revenue by product category?",
+   "expected": {
+    "sql": "SELECT p.category, SUM(oi.quantity * oi.unit_price * (1 - oi.discount)) FROM orders o JOIN order_items oi ON oi.order_id = o.order_id JOIN products p ON p.product_id = oi.product_id WHERE o.status = 'completed' GROUP BY 1"
+   },
+   "tags": [
+    "original"
+   ]
+  },
+  {
+   "input": "How many products are in each category?",
+   "expected": {
+    "sql": "SELECT category, COUNT(*) FROM products GROUP BY category"
+   },
+   "tags": [
+    "original"
+   ]
+  },
+  {
+   "input": "How many orders are there in total?",
+   "expected": {
+    "sql": "SELECT COUNT(*) FROM orders"
+   },
+   "tags": [
+    "lookup"
+   ]
+  },
+  {
+   "input": "How many orders were returned?",
+   "expected": {
+    "sql": "SELECT COUNT(*) FROM orders WHERE status = 'returned'"
+   },
+   "tags": [
+    "lookup"
+   ]
+  },
+  {
+   "input": "How many orders does each status have?",
+   "expected": {
+    "sql": "SELECT status, COUNT(*) FROM orders GROUP BY status"
+   },
+   "tags": [
+    "lookup"
+   ]
+  },
+  {
+   "input": "How many orders came through the Partner channel?",
+   "expected": {
+    "sql": "SELECT COUNT(*) FROM orders WHERE channel = 'Partner'"
+   },
+   "tags": [
+    "lookup"
+   ]
+  },
+  {
+   "input": "How many customers signed up in 2025?",
+   "expected": {
+    "sql": "SELECT COUNT(*) FROM customers WHERE signup_date >= DATE '2025-01-01' AND signup_date < DATE '2026-01-01'"
+   },
+   "tags": [
+    "lookup"
+   ]
+  },
+  {
+   "input": "How many customers are in each segment?",
+   "expected": {
+    "sql": "SELECT segment, COUNT(*) FROM customers GROUP BY segment"
+   },
+   "tags": [
+    "lookup"
+   ]
+  },
+  {
+   "input": "What is the average unit cost of products in each category?",
+   "expected": {
+    "sql": "SELECT category, AVG(unit_cost) FROM products GROUP BY category"
+   },
+   "tags": [
+    "lookup"
+   ]
+  },
+  {
+   "input": "Which product has the highest unit cost?",
+   "expected": {
+    "sql": "SELECT name FROM products ORDER BY unit_cost DESC LIMIT 1"
+   },
+   "tags": [
+    "lookup"
+   ]
+  },
+  {
+   "input": "List the products in the Gateways category.",
+   "expected": {
+    "sql": "SELECT name FROM products WHERE category = 'Gateways'"
+   },
+   "tags": [
+    "lookup"
+   ]
+  },
+  {
+   "input": "What was total revenue in 2025?",
+   "expected": {
+    "sql": "SELECT SUM(oi.quantity * oi.unit_price * (1 - oi.discount)) FROM orders o JOIN order_items oi ON oi.order_id = o.order_id WHERE o.status = 'completed' AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'"
+   },
+   "tags": [
+    "definition"
+   ]
+  },
+  {
+   "input": "What is revenue by sales channel?",
+   "expected": {
+    "sql": "SELECT o.channel, SUM(oi.quantity * oi.unit_price * (1 - oi.discount)) FROM orders o JOIN order_items oi ON oi.order_id = o.order_id WHERE o.status = 'completed' GROUP BY o.channel"
+   },
+   "tags": [
+    "definition"
+   ]
+  },
+  {
+   "input": "What is revenue by customer region?",
+   "expected": {
+    "sql": "SELECT c.region, SUM(oi.quantity * oi.unit_price * (1 - oi.discount)) FROM orders o JOIN order_items oi ON oi.order_id = o.order_id JOIN customers c ON c.customer_id = o.customer_id WHERE o.status = 'completed' GROUP BY c.region"
+   },
+   "tags": [
+    "definition"
+   ]
+  },
+  {
+   "input": "What is revenue by customer segment?",
+   "expected": {
+    "sql": "SELECT c.segment, SUM(oi.quantity * oi.unit_price * (1 - oi.discount)) FROM orders o JOIN order_items oi ON oi.order_id = o.order_id JOIN customers c ON c.customer_id = o.customer_id WHERE o.status = 'completed' GROUP BY c.segment"
+   },
+   "tags": [
+    "definition"
+   ]
+  },
+  {
+   "input": "Which 5 customers generated the most revenue?",
+   "expected": {
+    "sql": "SELECT c.name FROM orders o JOIN order_items oi ON oi.order_id = o.order_id JOIN customers c ON c.customer_id = o.customer_id WHERE o.status = 'completed' GROUP BY c.customer_id, c.name ORDER BY SUM(oi.quantity * oi.unit_price * (1 - oi.discount)) DESC LIMIT 5"
+   },
+   "tags": [
+    "definition"
+   ]
+  },
+  {
+   "input": "What is the total margin by product category?",
+   "expected": {
+    "sql": "SELECT p.category, SUM(oi.quantity * (oi.unit_price * (1 - oi.discount) - p.unit_cost)) FROM order_items oi JOIN products p ON p.product_id = oi.product_id GROUP BY p.category"
+   },
+   "tags": [
+    "definition"
+   ]
+  },
+  {
+   "input": "What was the average order value in 2025?",
+   "expected": {
+    "sql": "SELECT SUM(oi.quantity * oi.unit_price * (1 - oi.discount)) / COUNT(DISTINCT o.order_id) FROM orders o JOIN order_items oi ON oi.order_id = o.order_id WHERE o.status = 'completed' AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'"
+   },
+   "tags": [
+    "definition"
+   ]
+  },
+  {
+   "input": "How many units of each product category were sold?",
+   "expected": {
+    "sql": "SELECT p.category, SUM(oi.quantity) FROM orders o JOIN order_items oi ON oi.order_id = o.order_id JOIN products p ON p.product_id = oi.product_id WHERE o.status = 'completed' GROUP BY p.category"
+   },
+   "tags": [
+    "definition"
+   ]
+  },
+  {
+   "input": "How much discount, in dollars, was given on completed orders?",
+   "expected": {
+    "sql": "SELECT SUM(oi.quantity * oi.unit_price * oi.discount) FROM orders o JOIN order_items oi ON oi.order_id = o.order_id WHERE o.status = 'completed'"
+   },
+   "tags": [
+    "definition"
+   ]
+  },
+  {
+   "input": "What percentage of 2025 revenue came from the Online channel?",
+   "expected": {
+    "sql": "SELECT 100 * SUM(CASE WHEN o.channel = 'Online' THEN oi.quantity * oi.unit_price * (1 - oi.discount) ELSE 0 END) / SUM(oi.quantity * oi.unit_price * (1 - oi.discount)) FROM orders o JOIN order_items oi ON oi.order_id = o.order_id WHERE o.status = 'completed' AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'"
+   },
+   "tags": [
+    "definition"
+   ]
+  },
+  {
+   "input": "How many orders were placed this year?",
+   "expected": {
+    "sql": "SELECT COUNT(*) FROM orders WHERE order_date >= date_trunc('year', CURRENT_DATE)"
+   },
+   "tags": [
+    "time"
+   ]
+  },
+  {
+   "input": "What was revenue in the previous quarter?",
+   "expected": {
+    "sql": "SELECT SUM(oi.quantity * oi.unit_price * (1 - oi.discount)) FROM orders o JOIN order_items oi ON oi.order_id = o.order_id WHERE o.status = 'completed' AND o.order_date >= date_trunc('quarter', CURRENT_DATE) - INTERVAL '3 months' AND o.order_date < date_trunc('quarter', CURRENT_DATE)"
+   },
+   "tags": [
+    "time"
+   ]
+  },
+  {
+   "input": "What was revenue last month?",
+   "expected": {
+    "sql": "SELECT SUM(oi.quantity * oi.unit_price * (1 - oi.discount)) FROM orders o JOIN order_items oi ON oi.order_id = o.order_id WHERE o.status = 'completed' AND o.order_date >= date_trunc('month', CURRENT_DATE) - INTERVAL '1 month' AND o.order_date < date_trunc('month', CURRENT_DATE)"
+   },
+   "tags": [
+    "time"
+   ]
+  },
+  {
+   "input": "What was revenue in each month of 2025?",
+   "expected": {
+    "sql": "SELECT CAST(date_trunc('month', o.order_date) AS DATE), SUM(oi.quantity * oi.unit_price * (1 - oi.discount)) FROM orders o JOIN order_items oi ON oi.order_id = o.order_id WHERE o.status = 'completed' AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01' GROUP BY 1"
+   },
+   "tags": [
+    "time"
+   ]
+  },
+  {
+   "input": "How many orders were placed in each quarter of 2025?",
+   "expected": {
+    "sql": "SELECT CAST(date_trunc('quarter', order_date) AS DATE), COUNT(*) FROM orders o WHERE o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01' GROUP BY 1"
+   },
+   "tags": [
+    "time"
+   ]
+  },
+  {
+   "input": "How many new customers signed up each year?",
+   "expected": {
+    "sql": "SELECT CAST(EXTRACT(YEAR FROM signup_date) AS INT)::text, COUNT(*) FROM customers GROUP BY 1"
+   },
+   "tags": [
+    "time"
+   ]
+  },
+  {
+   "input": "What was revenue in the first half of 2026?",
+   "expected": {
+    "sql": "SELECT SUM(oi.quantity * oi.unit_price * (1 - oi.discount)) FROM orders o JOIN order_items oi ON oi.order_id = o.order_id WHERE o.status = 'completed' AND o.order_date >= DATE '2026-01-01' AND o.order_date < DATE '2026-07-01'"
+   },
+   "tags": [
+    "time"
+   ]
+  },
+  {
+   "input": "Which complete quarter of 2026 had the lowest revenue?",
+   "expected": {
+    "sql": "SELECT CAST(date_trunc('quarter', o.order_date) AS DATE) FROM orders o JOIN order_items oi ON oi.order_id = o.order_id WHERE o.status = 'completed' AND o.order_date >= DATE '2026-01-01' AND o.order_date < DATE '2027-01-01' AND o.order_date < date_trunc('quarter', CURRENT_DATE) GROUP BY 1 ORDER BY SUM(oi.quantity * oi.unit_price * (1 - oi.discount)) LIMIT 1"
+   },
+   "tags": [
+    "time"
+   ]
+  },
+  {
+   "input": "Which channel had the most cancelled orders?",
+   "expected": {
+    "sql": "SELECT channel FROM orders WHERE status = 'cancelled' GROUP BY channel ORDER BY COUNT(*) DESC LIMIT 1"
+   },
+   "tags": [
+    "ranking"
+   ]
+  },
+  {
+   "input": "Which product category had the highest revenue in 2025?",
+   "expected": {
+    "sql": "SELECT p.category FROM orders o JOIN order_items oi ON oi.order_id = o.order_id JOIN products p ON p.product_id = oi.product_id WHERE o.status = 'completed' AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01' GROUP BY p.category ORDER BY SUM(oi.quantity * oi.unit_price * (1 - oi.discount)) DESC LIMIT 1"
+   },
+   "tags": [
+    "ranking"
+   ]
+  },
+  {
+   "input": "How many distinct customers placed an order in 2026?",
+   "expected": {
+    "sql": "SELECT COUNT(DISTINCT o.customer_id) FROM orders o WHERE o.order_date >= DATE '2026-01-01' AND o.order_date < DATE '2027-01-01'"
+   },
+   "tags": [
+    "ranking"
+   ]
+  },
+  {
+   "input": "What is the average number of orders per customer?",
+   "expected": {
+    "sql": "SELECT COUNT(*)::numeric / (SELECT COUNT(*) FROM customers) FROM orders"
+   },
+   "tags": [
+    "ranking"
+   ]
+  },
+  {
+   "input": "What percentage of orders was cancelled in each channel?",
+   "expected": {
+    "sql": "SELECT channel, 100.0 * COUNT(*) FILTER (WHERE status = 'cancelled') / COUNT(*) FROM orders GROUP BY channel"
+   },
+   "tags": [
+    "ranking"
+   ]
+  },
+  {
+   "input": "How many customers placed more than 20 orders?",
+   "expected": {
+    "sql": "SELECT COUNT(*) FROM (SELECT customer_id FROM orders GROUP BY customer_id HAVING COUNT(*) > 20) t"
+   },
+   "tags": [
+    "ranking"
+   ]
+  },
+  {
+   "input": "What is the average number of units per order?",
+   "expected": {
+    "sql": "SELECT SUM(oi.quantity)::numeric / COUNT(DISTINCT oi.order_id) FROM order_items oi"
+   },
+   "tags": [
+    "ranking"
+   ]
+  },
+  {
+   "input": "Which product sold the most units in 2026?",
+   "expected": {
+    "sql": "SELECT p.name FROM orders o JOIN order_items oi ON oi.order_id = o.order_id JOIN products p ON p.product_id = oi.product_id WHERE o.status = 'completed' AND o.order_date >= DATE '2026-01-01' AND o.order_date < DATE '2027-01-01' GROUP BY p.product_id, p.name ORDER BY SUM(oi.quantity) DESC LIMIT 1"
+   },
+   "tags": [
+    "ranking"
+   ]
+  }
+ ]
+}

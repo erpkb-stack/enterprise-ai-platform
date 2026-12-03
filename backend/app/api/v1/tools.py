@@ -12,6 +12,7 @@ from app.core.errors import Conflict, NotFound, ValidationFailed
 from app.core.responses import Page, ok, page_params, paged
 from app.database.models import McpServer, Tool, ToolExecution
 from app.mcp import service as mcp
+from app.security import restricted
 from app.security.audit import audit
 from app.security.principal import PERMISSIONS
 from app.security.secrets import put_secret
@@ -131,7 +132,9 @@ async def history(p: CurrentUser, db: Db, page: Page = Depends(page_params), too
     stmt = select(ToolExecution).where(ToolExecution.tool_name == tool) if tool else select(ToolExecution)
     total = await db.scalar(select(func.count()).select_from(stmt.subquery()))
     rows = (await db.scalars(stmt.order_by(ToolExecution.created_at.desc()).offset(page.offset).limit(page.page_size))).all()
-    return paged([dump(r) for r in rows], total or 0, page)
+    hidden = await restricted.hidden_traces(db, p, [r.trace_id for r in rows])
+    return paged([restricted.withhold(dump(r), arguments={}, result_preview=restricted.NOTICE, error=None) if r.trace_id in hidden else dump(r)
+                  for r in rows], total or 0, page)
 
 
 @router.get("/mcp-servers", tags=["MCP"])

@@ -55,10 +55,10 @@ def issue_access(user: User, family: str) -> str:
         get_settings().jwt_secret, algorithm="HS256")
 
 
-async def issue_session(db: AsyncSession, user: User, family: str | None = None) -> dict[str, Any]:
+async def issue_session(db: AsyncSession, user: User, family: str | None = None, level: str = "password") -> dict[str, Any]:
     family = family or str(uuid.uuid4())
     raw = new_token("rt_", 40)
-    db.add(RefreshToken(organization_id=user.organization_id, user_id=user.id, family_id=family, token_hash=sha256(raw),
+    db.add(RefreshToken(organization_id=user.organization_id, user_id=user.id, family_id=family, token_hash=sha256(raw), auth_level=level,
                         expires_at=datetime.now(UTC) + timedelta(days=get_settings().refresh_token_days)))
     return {"access_token": issue_access(user, family), "refresh_token": raw, "token_type": "bearer",
             "expires_in": get_settings().access_token_minutes * 60}
@@ -106,7 +106,7 @@ async def create_user(db: AsyncSession, org_id: str, email: str, name: str, pass
     return user
 
 
-async def login(email: str, password: str) -> tuple[User, dict[str, Any]]:
+async def login(email: str, password: str) -> dict[str, Any]:
     """Failures commit their counter before raising, so lockout survives the rollback."""
     error: str | None = None
     async with system_session() as db:
@@ -122,8 +122,10 @@ async def login(email: str, password: str) -> tuple[User, dict[str, Any]]:
                 if user.failed_logins >= 8:
                     user.locked_until, user.failed_logins = now + timedelta(minutes=15), 0
         else:
-            user.failed_logins, user.locked_until, user.last_login_at = 0, None, now
-            return user, await issue_session(db, user)
+            from app.security.identity import finish_sign_in
+
+            user.failed_logins, user.locked_until = 0, None
+            return await finish_sign_in(db, user)
     raise Unauthenticated(error)
 
 
@@ -143,7 +145,12 @@ async def refresh(raw: str) -> dict[str, Any]:
             user = await db.get(User, token.user_id)
             if not user or not user.is_active:
                 raise Unauthenticated("Account is disabled")
-            return await issue_session(db, user, token.family_id)
+            from app.security import mfa
+
+            # A policy switched on today ends sessions that never proved a second factor.
+            if token.auth_level == "password" and (await mfa.enabled(db, user.id) or await mfa.required(db, user)):
+                raise Unauthenticated("Your organization requires two-step sign-in. Sign in again.")
+            return await issue_session(db, user, token.family_id, token.auth_level)
     assert reuse
     raise Unauthenticated("Session revoked. Sign in again.")
 

@@ -34,5 +34,8 @@ erDiagram
 Supporting tables: `memory_records`, `conversations`, `messages`, `audit_events` (hash chain), `usage_metrics` (daily rollup),
 `trace_spans`, `jobs`, `webhooks`, `webhook_deliveries`, `api_keys`, `refresh_tokens`, `secrets`, `insights`, `human_feedback`.
 
+Governance tables (migration 0003): `budgets`, `budget_usage` (per period), `budget_reservations` (in flight), `user_mfa`, `mfa_recovery_codes`,
+`auth_tokens` (hashed invitations, resets and challenges), `email_messages` (outbox), `access_grants`, `restricted_traces`.
+
 Notable indexes: HNSW cosine on `embeddings.vector` and `memory_records.vector`; GIN on `document_chunks.tsv`; partial index on runnable
 `jobs`; unique `(organization_id, slug)` on agents; unique `(organization_id, idempotency_key)` on executions.

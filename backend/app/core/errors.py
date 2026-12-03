@@ -36,6 +36,12 @@ class RateLimited(AppError):
     code, status, retryable = "rate_limited", 429, True
 
 
+class BudgetExceeded(AppError):
+    """A spending limit refused the call. Waiting does not help until the period resets, so it is never retried."""
+
+    code, status = "budget_exceeded", 402
+
+
 class PolicyViolation(AppError):
     """A guardrail refused the operation (SQL policy, egress policy, limits)."""
 

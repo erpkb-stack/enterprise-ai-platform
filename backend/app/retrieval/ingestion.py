@@ -11,24 +11,24 @@ from app.core.crypto import sha256
 from app.core.egress import assert_egress_allowed
 from app.core.errors import AppError, Conflict, NotFound, PolicyViolation, ProviderError
 from app.core.storage import get_store
-from app.database.models import Document, DocumentChunk, Embedding, KnowledgeBase
+from app.database.models import AccessGrant, Document, DocumentChunk, Embedding, KnowledgeBase
 from app.database.session import tenant_session
 from app.models.gateway import gateway
 from app.observability.tracing import span
 from app.retrieval.chunking import chunk_sections
 from app.retrieval.parsing import check_file, parse
 from app.retrieval.service import validate_pipeline
-from app.security import injection
+from app.security import injection, restricted
 from app.security.audit import audit
 from app.security.principal import Principal
 
 
 async def register_upload(principal: Principal, kb_id: str, filename: str, data: bytes, *, source_type: str = "upload",
-                          source_uri: str = "", meta: dict[str, Any] | None = None) -> Document:
+                          source_uri: str = "", meta: dict[str, Any] | None = None, visibility: str = "inherit") -> Document:
     principal.require("knowledge.write")
     ext = check_file(filename, data, get_settings().max_upload_mb * 1_048_576)
     digest = sha256(data)
-    async with tenant_session(principal.org_id) as db:
+    async with tenant_session(principal.org_id, principal.user_id) as db:
         kb = await db.scalar(select(KnowledgeBase).where(KnowledgeBase.organization_id == principal.org_id,
                                                          KnowledgeBase.id == kb_id))
         if not kb:
@@ -39,14 +39,14 @@ async def register_upload(principal: Principal, kb_id: str, filename: str, data:
         await get_store().put(key, data)
         doc = Document(organization_id=principal.org_id, knowledge_base_id=kb_id, title=filename, source_type=source_type,
                        source_uri=source_uri, object_key=key, content_hash=digest, size_bytes=len(data), meta=meta or {},
-                       uploaded_by=principal.user_id)
+                       uploaded_by=principal.user_id, visibility=visibility)
         db.add(doc)
         await db.flush()
         await audit(db, principal, "document.upload", "document", doc.id, filename=filename, bytes=len(data))
         return doc
 
 
-async def fetch_web(principal: Principal, kb_id: str, url: str) -> Document:
+async def fetch_web(principal: Principal, kb_id: str, url: str, visibility: str = "inherit") -> Document:
     """Only hosts the organization has authorized may be fetched; redirects must stay inside that list."""
     from urllib.parse import urljoin, urlparse
 
@@ -71,7 +71,7 @@ async def fetch_web(principal: Principal, kb_id: str, url: str) -> Document:
     if resp.status_code != 200:
         raise ProviderError(f"The page returned HTTP {resp.status_code}", retryable=False)
     name = (urlparse(url).path.rsplit("/", 1)[-1] or host).split(".")[0] or host
-    return await register_upload(principal, kb_id, f"{name}.html", resp.content, source_type="web", source_uri=url)
+    return await register_upload(principal, kb_id, f"{name}.html", resp.content, source_type="web", source_uri=url, visibility=visibility)
 
 
 async def ingest(org_id: str, document_id: str) -> None:
@@ -82,9 +82,12 @@ async def ingest(org_id: str, document_id: str) -> None:
         kb = await db.get(KnowledgeBase, doc.knowledge_base_id)
         cfg = validate_pipeline(kb.pipeline)
         doc.status, doc.error = "processing", None
-        key, title = doc.object_key, doc.title
+        key, title, owner = doc.object_key, doc.title, doc.uploaded_by
+        private = "restricted" in (doc.visibility, kb.visibility)
     model = cfg["embedding_model"] or get_settings().embedding_model
-    async with span(f"ingest {title}", "ingestion", org_id, document_id=document_id) as sp:
+    async with span("ingest document", "ingestion", org_id, document_id=document_id, title=title) as sp:
+        if private:
+            await restricted.mark(org_id, owner)
         try:
             data = await get_store().get(key)
             parsed = await asyncio.to_thread(parse, title, data)
@@ -118,11 +121,13 @@ async def ingest(org_id: str, document_id: str) -> None:
 
 async def delete_document(principal: Principal, document_id: str) -> None:
     principal.require("knowledge.write")
-    async with tenant_session(principal.org_id) as db:
+    # Someone who administers access may remove a document without being able to read it.
+    async with tenant_session(principal.org_id, None if principal.has("knowledge.admin") else principal.user_id) as db:
         doc = await db.scalar(select(Document).where(Document.organization_id == principal.org_id,
                                                      Document.id == document_id))
         if not doc:
             raise NotFound("Document not found")
+        await db.execute(delete(AccessGrant).where(AccessGrant.resource_type == "document", AccessGrant.resource_id == document_id))
         key = doc.object_key
         await db.delete(doc)
         await audit(db, principal, "document.delete", "document", document_id, title=doc.title)

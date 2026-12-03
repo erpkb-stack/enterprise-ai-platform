@@ -297,3 +297,16 @@ def test_templates_cannot_execute() -> None:
     assert render("{{input.q}} there", scope) == "hi there" and render("{{nodes.a.output}}", scope) == [1, 2]
     assert render("{{input.__class__}}", scope) is None and render("{{nodes.a.output.1}}", scope) == 2
     assert compare("Revenue is UNUSUAL", "contains", "unusual") and compare("5", "gt", 3) and not compare("x", "gt", 3)
+
+
+def test_sql_execution_accuracy_compares_values_not_formatting() -> None:
+    from app.evaluations.service import same_result as same
+
+    assert same([["Lumen", 10.004]], [["other label", 10.0]])  # numbers decide when the reference has them
+    assert same([[2, "B"], [1, "A"]], [["a", 1], ["b", 2]])  # any row and column order, any case
+    assert same([[3, 1.5]], [[1.5]])  # extra columns are fine
+    assert same([["2026-04-01 00:00:00"]], [["2026-04-01"]])  # a date written as midnight on that date
+    assert not same([["Arc"]], [["Relay"]])  # names are compared when names are the answer
+    assert not same([[1.5]], [[1.5, 3]])  # a missing value
+    assert not same([[1], [1]], [[1], [2]])  # each reference row needs its own match
+    assert not same([], [[1]]) and not same([[1], [2]], [[1]])  # the row count must agree

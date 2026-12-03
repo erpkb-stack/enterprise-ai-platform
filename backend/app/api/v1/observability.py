@@ -10,6 +10,7 @@ from app.core.errors import NotFound
 from app.core.responses import Page, ok, page_params, paged
 from app.database.models import TraceSpan, UsageMetric
 from app.observability import service
+from app.security import restricted
 
 router = APIRouter(tags=["Observability"])
 
@@ -37,6 +38,16 @@ async def health(p: CurrentUser, db: Db, hours: int = 168) -> Any:
                "cost_opportunities": await service.cost_opportunities(db)})
 
 
+_SAFE = ("status", "latency_ms", "queue_ms", "input_tokens", "output_tokens", "ttft_ms", "cost_usd", "finish_reason", "provider", "attempt", "hits")
+
+
+def _shown(r: TraceSpan, hidden: set[str], **extra: Any) -> dict[str, Any]:
+    d = dump(r, **extra)
+    if r.trace_id not in hidden:
+        return d
+    return restricted.withhold(d, attributes={k: v for k, v in (r.attributes or {}).items() if k in _SAFE})
+
+
 @router.get("/observability/traces")
 async def traces(p: CurrentUser, db: Db, page: Page = Depends(page_params), kind: str = "", status: str = "", q: str = "") -> Any:
     p.require("observability.read")
@@ -55,7 +66,8 @@ async def traces(p: CurrentUser, db: Db, page: Page = Depends(page_params), kind
     agg = {r.trace_id: r for r in (await db.execute(text("""
         SELECT trace_id, count(*) spans, count(*) FILTER (WHERE status='error') errors, count(*) FILTER (WHERE kind='model') models,
           count(*) FILTER (WHERE kind='tool') tools FROM trace_spans WHERE trace_id = ANY(:ids) GROUP BY 1"""), {"ids": ids})).all()}
-    return paged([dump(r, spans=agg[r.trace_id].spans, errors=agg[r.trace_id].errors, model_calls=agg[r.trace_id].models,
+    hidden = await restricted.hidden_traces(db, p, ids)
+    return paged([_shown(r, hidden, spans=agg[r.trace_id].spans, errors=agg[r.trace_id].errors, model_calls=agg[r.trace_id].models,
                        tool_calls=agg[r.trace_id].tools) for r in rows], total or 0, page)
 
 
@@ -65,7 +77,8 @@ async def trace(trace_id: str, p: CurrentUser, db: Db) -> Any:
     rows = (await db.scalars(select(TraceSpan).where(TraceSpan.trace_id == trace_id).order_by(TraceSpan.started_at))).all()
     if not rows:
         raise NotFound("Trace not found")
-    return ok([dump(r) for r in rows])
+    hidden = await restricted.hidden_traces(db, p, [trace_id])
+    return ok([_shown(r, hidden) for r in rows])
 
 
 @router.get("/usage")

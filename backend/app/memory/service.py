@@ -20,7 +20,7 @@ from app.models.gateway import gateway
 from app.models.test_engine import stem, words
 from app.observability.tracing import preview, span
 from app.retrieval.service import embed_query
-from app.security import injection
+from app.security import injection, restricted
 from app.security.audit import audit
 from app.security.principal import Principal
 
@@ -59,6 +59,8 @@ async def create(p: Principal, type_: str, content: str, *, agent_id: str | None
     if type_ not in TYPES:
         raise ValidationFailed(f"Memory type must be one of {', '.join(TYPES)}")
     p.require("memory.share" if type_ == "shared" else "memory.write")
+    if type_ == "shared":
+        restricted.refuse_sharing()
     content = content.strip()
     if not content or len(content) > 8000:
         raise ValidationFailed("Memory content must be 1-8000 characters")
@@ -71,7 +73,7 @@ async def create(p: Principal, type_: str, content: str, *, agent_id: str | None
         row = MemoryRecord(
             organization_id=p.org_id, type=type_, user_id=None if type_ == "shared" else p.user_id, agent_id=agent_id,
             conversation_id=conversation_id, content=content, vector=vec, importance=max(0.0, min(1.0, importance)),
-            provenance={**(provenance or {"source": "user"}), "author": p.user_id, "flags": flags},
+            provenance={**(provenance or {"source": "user"}), "author": p.user_id, "flags": flags, "restricted": restricted.active()},
             expires_at=datetime.now(UTC) + ttl if ttl else None, access_permission=access_permission)
         db.add(row)
         await db.flush()

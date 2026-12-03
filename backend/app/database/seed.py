@@ -72,6 +72,27 @@ async def ensure_org(name: str, people: list[tuple[str, str, str]], domain: str)
         return await auth.load_principal(db, first, "seed")
 
 
+async def ensure_demo(org_id: str) -> None:
+    """The login page's shared account. Its password is public, so it may only read, and it follows DEMO_PASSWORD."""
+    st = get_settings()
+    if not st.demo_password:
+        return
+    if st.demo_password == st.seed_admin_password:
+        raise SystemExit("DEMO_PASSWORD is shown on the sign-in page; it must differ from SEED_ADMIN_PASSWORD")
+    auth.check_password_strength(st.demo_password)
+    email = st.demo_email.strip().lower()
+    async with system_session() as db:
+        role = await db.scalar(select(Role).where(Role.organization_id == org_id, Role.name == st.demo_role))
+        if role is None:
+            raise SystemExit(f"DEMO_ROLE {st.demo_role!r} is not a role in {ORG}")
+        user = await db.scalar(select(User).where(User.email == email))
+        if user is None:
+            await auth.create_user(db, org_id, email, "Demo visitor", st.demo_password, [role.id])
+        elif user.organization_id == org_id and not (
+                user.password_hash and await auth.verify_password(user.password_hash, st.demo_password)):
+            user.password_hash = await auth.hash_password(st.demo_password)
+
+
 def cfg(instructions: str, **kw: Any) -> AgentConfig:
     ms = {"model": get_settings().default_chat_model, "max_tokens": 220, "timeout_s": 900, **kw.pop("model_settings", {})}
     return AgentConfig(instructions=instructions, model_settings=ms, **kw)
@@ -155,6 +176,7 @@ async def seed() -> None:
     p = await ensure_org(ORG, [("admin", "Avery Lindqvist", "Administrator"), ("engineer", "Noor Haddad", "Engineer"),
                                ("analyst", "Tomas Reyes", "Analyst"), ("viewer", "Jun Park", "Viewer")], DOMAIN)
     await ensure_org("Cobalt Labs", [("admin", "Sam Okafor", "Administrator")], "cobalt.example.com")
+    await ensure_demo(p.org_id)
     org = p.org_id
     async with tenant_session(org) as db:
         have_sources = await db.scalar(select(func.count()).select_from(DataSource))

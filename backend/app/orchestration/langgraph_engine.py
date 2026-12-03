@@ -28,6 +28,7 @@ from app.observability import metrics
 from app.observability.tracing import current_trace_id, preview, span
 from app.orchestration.definition import NodeDef, WorkflowDef
 from app.orchestration.nodes import NeedsHuman, NodeContext, run_node
+from app.security import restricted
 from app.security.audit import audit
 from app.security.auth import principal_for_user
 from app.security.principal import Principal
@@ -173,7 +174,13 @@ class LangGraphEngine:
                 return
             row.status = "running"
             name = await db.scalar(select(WorkflowDefinition.name).where(WorkflowDefinition.id == row.workflow_id))
-            definition, inp, trace_ref = WorkflowDef(**row.definition), row.input, row.trace_id
+            definition, inp, trace_ref, tainted = WorkflowDef(**row.definition), row.input, row.trace_id, row.restricted
+        with restricted.frame(("workflow_executions", exec_id), tainted=tainted):
+            await self._execute(p, exec_id, name, definition, inp, trace_ref, decisions)
+
+    async def _execute(self, p: Principal, exec_id: str, name: str, definition: WorkflowDef, inp: dict[str, Any], trace_ref: str | None,
+                       decisions: dict[str, Any] | None) -> None:
+        org, user_id = p.org_id, p.user_id
         started = time.perf_counter()
         status, error, output = "completed", None, {}
         interrupts: list[Any] = []
@@ -182,6 +189,7 @@ class LangGraphEngine:
             async with tenant_session(org) as db:
                 r = await db.get(WorkflowExecution, exec_id)
                 r.trace_id = current_trace_id()
+            await restricted.carry(org, user_id)
             await bus.publish(f"wf:{exec_id}", {"type": "started", "trace_id": current_trace_id()})
             try:
                 async with checkpointer() as saver:
