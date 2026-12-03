@@ -1,0 +1,125 @@
+# Production stack for a shared Docker host behind an existing Caddy reverse proxy.
+#
+#   ./scripts/bootstrap.sh            # once: creates .env with random secrets (chmod 600)
+#   docker compose -f deploy/docker-compose.server.yml --env-file .env up -d --build
+#
+# - No host ports are published. TLS and routing are done by the host's Caddy container,
+#   which proxies https://${PUBLIC_HOST} to eiaop-web:80.
+# - Only eiaop-web joins the shared proxy network. Databases, API, worker and MCP server stay
+#   on the private network, so their short names (postgres, redis, api) never leak to other apps.
+# - No local model server on the host: the rule-based test engine answers unless a provider key is set in .env.
+
+name: eiaop
+
+x-backend: &backend
+  build: { context: ../backend }
+  image: eiaop-backend:server
+  restart: unless-stopped
+  environment: &env
+    EIAOP_ENV: production
+    SYSTEM_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+    DATABASE_URL: postgresql+asyncpg://eiaop_app:${APP_DB_PASSWORD}@postgres:5432/${POSTGRES_DB}
+    ANALYTICS_ADMIN_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/analytics_demo
+    ANALYTICS_RO_URL: postgresql+asyncpg://analytics_ro:${ANALYTICS_DB_PASSWORD}@postgres:5432/analytics_demo
+    REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+    JWT_SECRET: ${JWT_SECRET:?run scripts/bootstrap.sh}
+    ENCRYPTION_KEY: ${ENCRYPTION_KEY:?run scripts/bootstrap.sh}
+    MCP_DEMO_URL: http://mcp-projects:8412/mcp
+    MCP_DEMO_TOKEN: ${MCP_DEMO_TOKEN}
+    SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD}
+    DEMO_PASSWORD: ${DEMO_PASSWORD:-}
+    DEMO_ROLE: ${DEMO_ROLE:-Viewer}
+    OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-}
+    OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+    ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    HUGGINGFACE_API_KEY: ${HUGGINGFACE_API_KEY:-}
+    DEFAULT_CHAT_MODEL: ${DEFAULT_CHAT_MODEL:-llama3.2:3b}
+    EMBEDDING_MODEL: ${EMBEDDING_MODEL:-nomic-embed-text}
+    SMTP_HOST: ${SMTP_HOST:-}
+    SMTP_PORT: ${SMTP_PORT:-587}
+    SMTP_USERNAME: ${SMTP_USERNAME:-}
+    SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+    SMTP_TLS: ${SMTP_TLS:-starttls}
+    MAIL_FROM: ${MAIL_FROM:-}
+    RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-300}
+    ALLOW_REGISTRATION: "false"
+    PUBLIC_WEB_URL: https://${PUBLIC_HOST:-eiaop.groundwire.tech}
+    CORS_ORIGINS: https://${PUBLIC_HOST:-eiaop.groundwire.tech}
+    EGRESS_ALLOW_HOSTS: localhost,127.0.0.1,mcp-projects
+  volumes: [objects:/app/var, "../datasets:/app/datasets:ro", "../sample_documents:/app/sample_documents:ro"]
+  networks: [internal]
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/bootstrap.sh}
+      POSTGRES_DB: ${POSTGRES_DB}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD}
+      ANALYTICS_DB_PASSWORD: ${ANALYTICS_DB_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ../infrastructure/docker/initdb.sh:/docker-entrypoint-initdb.d/10-eiaop.sh:ro
+    networks: [internal]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"], interval: 5s, retries: 20 }
+    mem_limit: 768m
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: redis-server --requirepass ${REDIS_PASSWORD} --maxmemory 128mb --maxmemory-policy volatile-lru --save ""
+    networks: [internal]
+    healthcheck: { test: ["CMD-SHELL", "redis-cli -a ${REDIS_PASSWORD} --no-auth-warning ping | grep -q PONG"], interval: 5s, retries: 20 }
+    mem_limit: 192m
+
+  migrate:
+    <<: *backend
+    restart: "no"
+    command: sh -c "alembic upgrade head && python -m app.database.seed"
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      mcp-projects: { condition: service_healthy }
+    mem_limit: 512m
+
+  mcp-projects:
+    <<: *backend
+    environment: { MCP_DEMO_TOKEN: "${MCP_DEMO_TOKEN}", MCP_HOST: 0.0.0.0, MCP_PORT: 8412, MCP_ALLOWED_HOSTS: "mcp-projects:*,localhost:*,127.0.0.1:*" }
+    command: python -m mcp_servers.projects_server
+    healthcheck: { test: ["CMD", "python", "-c", "import socket;socket.create_connection(('127.0.0.1',8412),2)"], interval: 5s, retries: 20 }
+    mem_limit: 256m
+
+  api:
+    <<: *backend
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      mcp-projects: { condition: service_healthy }
+    healthcheck: { test: ["CMD", "python", "-c", "import urllib.request as u;u.urlopen('http://127.0.0.1:8410/health/live',timeout=3)"], interval: 10s, retries: 12 }
+    mem_limit: 768m
+
+  worker:
+    <<: *backend
+    command: python -m app.workers.main
+    depends_on: { migrate: { condition: service_completed_successfully } }
+    mem_limit: 512m
+
+  # Prefixed: this is the only service on the shared proxy network, where Caddy reaches it by name.
+  eiaop-web:
+    build: { context: ../frontend }
+    image: eiaop-web:server
+    restart: unless-stopped
+    networks: [internal, proxy]
+    depends_on: { api: { condition: service_healthy } }
+    mem_limit: 128m
+
+networks:
+  internal: {}
+  proxy:
+    external: true
+    name: ${PROXY_NETWORK:-aiecc_default}
+
+volumes: { pgdata: {}, objects: {} }
